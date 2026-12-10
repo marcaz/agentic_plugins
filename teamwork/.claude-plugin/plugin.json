@@ -1,0 +1,19 @@
+{
+  "name": "teamwork",
+  "version": "1.0.0",
+  "description": "Autonomous multi-agent engineering team for Claude Code: task interview, sentinel lifecycle, spec mining & review, parallel scoped implementers, Gate 1 acceptance testing, Gate 2 sharded reviewer & challenger audits, and mandatory Victory Audit.",
+  "author": {
+    "name": "Teamwork Plugin"
+  },
+  "license": "MIT",
+  "keywords": [
+    "multi-agent",
+    "teamwork",
+    "orchestrator",
+    "sentinel",
+    "code-review",
+    "verification",
+    "subagents",
+    "agent-teams"
+  ]
+}

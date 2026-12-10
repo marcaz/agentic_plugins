@@ -1,0 +1,17 @@
+{
+  "name": "agentic-plugins",
+  "owner": {
+    "name": "marcaz"
+  },
+  "metadata": {
+    "description": "Agentic engineering plugins for Claude Code and Claude Desktop."
+  },
+  "plugins": [
+    {
+      "name": "teamwork",
+      "source": "./teamwork",
+      "description": "Autonomous multi-agent engineering team: Sentinel lifecycle, task interview, spec mining & review, parallel scoped implementers, Gate 1 acceptance testing, Gate 2 sharded reviewer & challenger audits, and mandatory Victory Audit.",
+      "version": "1.0.0"
+    }
+  ]
+}
