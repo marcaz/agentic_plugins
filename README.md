@@ -7,6 +7,7 @@ A Claude Code & Claude Desktop plugin marketplace repository hosting autonomous 
 | Plugin | Version | Path | Description |
 | :--- | :--- | :--- | :--- |
 | **`teamwork`** | `1.0.0` | [`./teamwork`](./teamwork) | Autonomous multi-agent engineering team: Sentinel lifecycle, task interview, spec mining & review, parallel scoped implementers, Gate 1 acceptance testing, Gate 2 sharded reviewer & challenger audits, and mandatory Victory Audit. |
+| **`eda-bridge`** | `0.1.0` | [`./eda-bridge`](./eda-bridge) | Live link to the EasyEDA Pro editor: read and edit PCB tracks, vias, arcs and pours from the command line, offline backup reader, stale-copper-net detection, and a local EasyEDA Pro extension API reference. Needs the bundled EasyEDA extension imported once. |
 
 ---
 
@@ -80,3 +81,11 @@ Check live run status at any time:
 ```
 
 See [`teamwork/README.md`](./teamwork/README.md) for full architecture details, agent roles, and state file conventions.
+
+### eda-bridge
+
+```text
+/plugin install eda-bridge@agentic-plugins
+```
+
+Then import `eda-bridge/fc_eda_bridge.eext` into EasyEDA Pro once (Advanced → Extension Manager → Import), turn on **External interaction** for it, and ask Claude to work on the open board; the `easyeda-bridge` skill starts the local server and uses the CLI. See [`eda-bridge/README.md`](./eda-bridge/README.md).

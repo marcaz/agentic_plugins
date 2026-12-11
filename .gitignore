@@ -8,3 +8,8 @@ desktop.ini
 
 # Runtime teamwork state (never commit run artifacts)
 .claude/teamwork/
+
+# eda-bridge runtime and backups
+server.log
+__pycache__/
+*.bak_*

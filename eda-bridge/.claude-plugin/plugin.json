@@ -1,0 +1,16 @@
+{
+  "name": "eda-bridge",
+  "version": "0.1.0",
+  "description": "Live link to the EasyEDA Pro editor: an EasyEDA extension plus a local server and CLI that read and edit PCB tracks, vias, arcs and pours, with an offline backup reader, stale-copper-net detection and a local EasyEDA Pro extension API reference.",
+  "author": {
+    "name": "marcaz"
+  },
+  "license": "MIT",
+  "keywords": [
+    "easyeda",
+    "pcb",
+    "eda",
+    "electronics",
+    "jlcpcb"
+  ]
+}
