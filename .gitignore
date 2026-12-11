@@ -13,3 +13,6 @@ desktop.ini
 server.log
 __pycache__/
 *.bak_*
+
+# easyeda-cli wrapper state and evidence
+.easyeda-cli/

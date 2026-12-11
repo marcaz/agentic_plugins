@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "easyeda-pro": {
+      "command": "easyeda-pro",
+      "args": ["--mcp", "stdio"]
+    }
+  }
+}
