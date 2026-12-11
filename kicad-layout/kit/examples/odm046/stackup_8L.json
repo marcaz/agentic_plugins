@@ -1,0 +1,7 @@
+{"copper": [{"layer":"F.Cu","type":"signal"},{"layer":"In1.Cu","type":"power","name":"L2_GND"},{"layer":"In2.Cu","type":"signal","name":"L3_SIG"},
+            {"layer":"In3.Cu","type":"signal","name":"L4_SIG"},{"layer":"In4.Cu","type":"mixed","name":"L5_PWR"},{"layer":"In5.Cu","type":"signal","name":"L6_SIG"},
+            {"layer":"In6.Cu","type":"power","name":"L7_GND"},{"layer":"B.Cu","type":"signal"}],
+ "dielectric": [{"type":"prepreg","thickness":0.1,"er":4.1},{"type":"core","thickness":0.2,"er":4.6},{"type":"prepreg","thickness":0.2,"er":4.3},
+                {"type":"core","thickness":0.3,"er":4.6},{"type":"prepreg","thickness":0.2,"er":4.3},{"type":"core","thickness":0.2,"er":4.6},
+                {"type":"prepreg","thickness":0.1,"er":4.1}],
+ "finish": "ENIG", "move_zones": {"In3.Cu":"In4.Cu","In4.Cu":"In6.Cu"}}

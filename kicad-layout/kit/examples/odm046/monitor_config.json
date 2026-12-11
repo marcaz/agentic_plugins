@@ -1,0 +1,105 @@
+{
+ "title": "PCB Layer Monitor",
+ "meta": "ODM046 flight controller \u00b7 full board (power + MCU) \u00b7 KiCad 10.0.6 \u00b7 KiCadRoutingTools 0.22.1",
+ "intro": "Live view of the full-board layout. Every copper layer is rendered and measured after each step; the page updates in place when a new step lands. Switch on the comparison to put the tested board beside each layer.",
+ "status": "6-layer routing pass restarted (recorded for replay)",
+ "reference_step": "ref",
+ "stackup_note": "6 layers, 1.6 mm, 1 oz on all layers, ENIG, PCBWay FR4 \u2014 used like the tested board: every layer routable, GND pours on L2/L5, VBAT/12V/5V pours on L4, 3V3 pour on L3.",
+ "rules_note": "0.127 mm tracks, 0.1 mm clearance, 0.4/0.2 mm vias (via-in-pad under U3, IPC-4761 Type VII as on the tested board), 0.2 mm copper-to-hole. VBAT and switch nodes keep 0.15 mm.",
+ "layer_roles": {
+  "F.Cu": "Parts, signals, power stages",
+  "In1.Cu": "GND pour + signals (high routing cost)",
+  "In2.Cu": "Signals, 3V3 pour",
+  "In3.Cu": "VBAT / 12V / 5V pours + signals",
+  "In4.Cu": "GND pour + signals (high routing cost)",
+  "B.Cu": "Parts, signals (view from below)",
+  "In5.Cu": "8L trial only",
+  "In6.Cu": "8L trial only"
+ },
+ "layer_short": {
+  "F.Cu": "parts",
+  "In1.Cu": "GND+sig",
+  "In2.Cu": "sig+3V3",
+  "In3.Cu": "pwr+sig",
+  "In4.Cu": "GND+sig",
+  "B.Cu": "parts",
+  "In5.Cu": "8L only",
+  "In6.Cu": "8L only"
+ },
+ "layer_details": {
+  "F.Cu": "STM32H743 (U3), IMUs, LM5149/MP4423 power stages, most passives. Proven hot-loop pours kept from the tested board.",
+  "In1.Cu": "GND pour filling around any signals routed here; routing cost 3x so it stays mostly solid under the top-side parts.",
+  "In2.Cu": "Main inner routing layer; 3V3 pour around the MCU after routing, as on the tested board.",
+  "In3.Cu": "VBAT sheet from both ESC inputs, 12V island, 5V island; signals allowed at 2x cost.",
+  "In4.Cu": "GND pour filling around signals; routing cost 3x.",
+  "B.Cu": "Inductors, TVS, ORing FETs, connectors, test pads."
+ },
+ "review": [
+  "Back to 6 layers at your request, used like the tested board (signals on every layer, GND/power as pours). The 8-layer steps stay on the page as a labelled trial.",
+  "Test pads: 71 pure test points removed and marked 'exclude from board' in the schematic. Kept: SWD (TP41 SWDIO, TP42 SWCLK, TP81 NRST) and 36 pads that are the only off-board access for S9\u2013S12, buzzer, LED strip, RSSI, AirSpeed, IO1\u20136, SPI3 and the three 5 V pad banks.",
+  "Schematic fix: labels Rx4/RX4 and Tx4/TX4 were separate nets (case difference); now joined as on the tested board.",
+  "Anchor fix: the VBAT test pad at the right edge is schematic TP95 (it carried TP40's net on the power-only board).",
+  "Edge-clearance flags (23) come from the tested design's edge pads (SW1, M* wire pads, TEL2); not moved."
+ ],
+ "progress": {
+  "eta": "",
+  "phases": [
+   {
+    "name": "Plan + schematic checks",
+    "weight": 5,
+    "done": 1
+   },
+   {
+    "name": "Power section",
+    "weight": 15,
+    "done": 1
+   },
+   {
+    "name": "MCU match + placement",
+    "weight": 10,
+    "done": 1
+   },
+   {
+    "name": "6L stackup (reference-style)",
+    "weight": 5,
+    "done": 1
+   },
+   {
+    "name": "BGA fanout",
+    "weight": 5,
+    "done": 1
+   },
+   {
+    "name": "Full-board routing",
+    "weight": 30,
+    "auto": "routing",
+    "detail": "6-layer pass running (recorded)",
+    "from": "p1_place6"
+   },
+   {
+    "name": "DRC clean-up",
+    "weight": 10,
+    "done": 0
+   },
+   {
+    "name": "Widen, stitch, rail checks",
+    "weight": 10,
+    "done": 0
+   },
+   {
+    "name": "Final DRC, parity, delivery",
+    "weight": 10,
+    "done": 0
+   }
+  ]
+ },
+ "steps": [
+  "ref",
+  "m1_place",
+  "m2_fanout",
+  "m3_route1",
+  "m4_route2",
+  "p1_place6",
+  "p2_fanout6"
+ ]
+}

@@ -8,6 +8,13 @@ A Claude Code & Claude Desktop plugin marketplace repository hosting autonomous 
 | :--- | :--- | :--- | :--- |
 | **`teamwork`** | `1.0.0` | [`./teamwork`](./teamwork) | Autonomous multi-agent engineering team: Sentinel lifecycle, task interview, spec mining & review, parallel scoped implementers, Gate 1 acceptance testing, Gate 2 sharded reviewer & challenger audits, and mandatory Victory Audit. |
 | **`eda-bridge`** | `0.1.0` | [`./eda-bridge`](./eda-bridge) | Live link to the EasyEDA Pro editor: read and edit PCB tracks, vias, arcs and pours from the command line, offline backup reader, stale-copper-net detection, and a local EasyEDA Pro extension API reference. Needs the bundled EasyEDA extension imported once. |
+| **`kicad-layout`** | `0.1.0` | [`./kicad-layout`](./kicad-layout) | Lay out and autoroute a KiCad 10 board section by section with KiCadRoutingTools, reusing a tested reference board, with a live layer monitor, replay and MP4 export. Bundles the `kicad_layout_kit` scripts. |
+
+### Bundled tools (not marketplace plugins)
+
+| Tool | Path | Description |
+| :--- | :--- | :--- |
+| **`kicad-pilot`** | [`./kicad-pilot`](./kicad-pilot) | KiCad 9/10 MCP server (about 87 tools: inspect, audit, place, route, DRC/ERC, JLCPCB export) that edits the open board live over KiCad IPC. Third-party ([Ssbullock/kicad-pilot](https://github.com/Ssbullock/kicad-pilot)), vendored as a git subtree. Install and update steps: [`kicad-pilot/UPSTREAM.md`](./kicad-pilot/UPSTREAM.md). |
 
 ---
 
@@ -89,3 +96,20 @@ See [`teamwork/README.md`](./teamwork/README.md) for full architecture details, 
 ```
 
 Then import `eda-bridge/fc_eda_bridge.eext` into EasyEDA Pro once (Advanced → Extension Manager → Import), turn on **External interaction** for it, and ask Claude to work on the open board; the `easyeda-bridge` skill starts the local server and uses the CLI. See [`eda-bridge/README.md`](./eda-bridge/README.md).
+
+### kicad-layout
+
+```text
+/plugin install kicad-layout@agentic-plugins
+```
+
+Then ask Claude to lay out or autoroute a KiCad board. Needs KiCad 10 and KiCadRoutingTools `v0.22.1`; `kicad-layout/kit/setup_cloud.sh` sets both up on Ubuntu. See [`kicad-layout/README.md`](./kicad-layout/README.md).
+
+### kicad-pilot (MCP server)
+
+```powershell
+.\kicad-pilot\install.ps1
+claude mcp add kicad-pilot --scope user -- E:/VTProjects/agentic_plugins/kicad-pilot/.venv/Scripts/python.exe E:/VTProjects/agentic_plugins/kicad-pilot/mcp_server.py
+```
+
+Enable the KiCad API in KiCad (Preferences → Plugins). See [`kicad-pilot/UPSTREAM.md`](./kicad-pilot/UPSTREAM.md).

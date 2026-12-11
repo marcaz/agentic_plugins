@@ -1,0 +1,7 @@
+[{"net":"GND","layer":"In1.Cu","shape":"full","priority":0,"clearance":0.2,"name":"L2_GND_plane"},
+ {"net":"GND","layer":"In6.Cu","shape":"full","priority":0,"clearance":0.2,"name":"L7_GND_plane"},
+ {"net":"VBAT","layer":"In4.Cu","shape":"full","priority":0,"clearance":0.3,"name":"L5_VBAT_sheet"},
+ {"net":"12V","layer":"In4.Cu","shape":[[146.3,88.8],[157.3,88.8],[157.3,91.6],[156.3,91.6],[156.3,101.6],[158.0,101.6],[158.0,109.9],[146.3,109.9]],"priority":1,"clearance":0.3,"name":"L5_12V_island"},
+ {"net":"5V","layer":"In4.Cu","shape":[[158.6,103.3],[165.2,103.3],[165.2,110.6],[158.6,110.6]],"priority":1,"clearance":0.3,"name":"L5_5V_island"},
+ {"net":"GND","layer":"F.Cu","shape":"full","priority":0,"clearance":0.2,"name":"F_GND_fill"},
+ {"net":"GND","layer":"B.Cu","shape":"full","priority":0,"clearance":0.2,"name":"B_GND_fill"}]

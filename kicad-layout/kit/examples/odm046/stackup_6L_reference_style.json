@@ -1,0 +1,5 @@
+{"copper": [{"layer":"F.Cu","type":"signal"},{"layer":"In1.Cu","type":"mixed","name":"L2_GND_SIG"},{"layer":"In2.Cu","type":"signal","name":"L3_SIG_3V3"},
+            {"layer":"In3.Cu","type":"mixed","name":"L4_PWR_SIG"},{"layer":"In4.Cu","type":"mixed","name":"L5_GND_SIG"},{"layer":"B.Cu","type":"signal"}],
+ "dielectric": [{"type":"prepreg","thickness":0.2,"er":4.3},{"type":"core","thickness":0.3,"er":4.6},{"type":"prepreg","thickness":0.37,"er":4.3},
+                {"type":"core","thickness":0.3,"er":4.6},{"type":"prepreg","thickness":0.2,"er":4.3}],
+ "finish": "ENIG"}

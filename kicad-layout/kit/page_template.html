@@ -1,0 +1,250 @@
+<title>/*TITLE*/</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+:root{
+  --bg:#eef0ee; --panel:#ffffff; --panel2:#f6f7f5; --ink:#18201c; --muted:#5b6660; --line:#d6dbd7;
+  --copper:#b8672b; --copper-soft:#f3e3d5;
+  --ok:#23784a; --ok-bg:#e0f0e6; --warn:#946400; --warn-bg:#f9eecd; --bad:#b0392f; --bad-bg:#f6dedb;
+  --frame:#0e1311; --frame-ink:#c9d2cd; --frame-line:#2a332f;
+  --add:#3ddc84; --del:#ff5d5d;
+  --mono:"IBM Plex Mono",ui-monospace,Consolas,monospace; --sans:"IBM Plex Sans",system-ui,"Segoe UI",sans-serif;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  color-scheme:dark;--bg:#101412;--panel:#171c19;--panel2:#1c221f;--ink:#e2e7e3;--muted:#96a19b;--line:#2b332f;
+  --copper:#e0935a;--copper-soft:#3a2a1e;--ok:#7cc79a;--ok-bg:#1b3124;--warn:#e3b64e;--warn-bg:#382e17;--bad:#ec8a80;--bad-bg:#3b1f1c;}}
+:root[data-theme="dark"]{
+  color-scheme:dark;--bg:#101412;--panel:#171c19;--panel2:#1c221f;--ink:#e2e7e3;--muted:#96a19b;--line:#2b332f;
+  --copper:#e0935a;--copper-soft:#3a2a1e;--ok:#7cc79a;--ok-bg:#1b3124;--warn:#e3b64e;--warn-bg:#382e17;--bad:#ec8a80;--bad-bg:#3b1f1c;}
+body{background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:14.5px;line-height:1.5;padding:0 16px}
+.wrap{max-width:1320px;margin:0 auto;padding-block:24px 60px;display:flex;flex-direction:column;gap:22px}
+h1,h2,h3{margin:0;text-wrap:balance;font-weight:600}
+h1{font-size:25px;letter-spacing:-.01em} h2{font-size:17px}
+p{margin:0}
+.meta{font-family:var(--mono);font-size:11.5px;letter-spacing:.05em;text-transform:uppercase;color:var(--muted)}
+.muted{color:var(--muted)}
+code,.mono{font-family:var(--mono);font-size:.92em}
+button,select,input{font:inherit;color:inherit}
+button:focus-visible,select:focus-visible,input:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--copper);outline-offset:2px}
+.top{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px;align-items:flex-end}
+.live{display:flex;align-items:center;gap:10px;background:var(--panel);border:1px solid var(--line);padding:7px 12px;font-size:12.5px;font-variant-numeric:tabular-nums}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--ok);flex:none}
+.dot.stale{background:var(--warn)} .dot.off{background:var(--muted)}
+.dot.pulse{animation:pulse .9s ease-out}
+@keyframes pulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--ok) 70%,transparent)}100%{box-shadow:0 0 0 9px transparent}}
+.live button{background:transparent;border:1px solid var(--line);padding:2px 9px;cursor:pointer}
+.status{display:flex;flex-wrap:wrap;gap:8px}
+.chip{display:flex;align-items:baseline;gap:8px;background:var(--panel);border:1px solid var(--line);padding:7px 12px;font-variant-numeric:tabular-nums}
+.chip b{font-family:var(--mono);font-size:16px;font-weight:500}
+.chip span{font-size:12px;color:var(--muted)}
+.chip.ok b{color:var(--ok)} .chip.bad b{color:var(--bad)}
+.chip.txt{align-items:center}.chip.txt b{font-family:var(--sans);font-size:13px;font-weight:500}
+.steps{display:flex;flex-wrap:wrap;border:1px solid var(--line);background:var(--panel)}
+.steps button{font-size:13px;background:transparent;border:0;border-right:1px solid var(--line);padding:8px 12px;cursor:pointer;display:flex;gap:6px;align-items:baseline}
+.steps button:last-child{border-right:0}
+.steps button .n{font-family:var(--mono);font-size:11px;color:var(--muted)}
+.steps button[aria-pressed="true"]{background:var(--copper-soft);box-shadow:inset 0 -2px 0 var(--copper)}
+.steps button.new::after{content:"new";font-family:var(--mono);font-size:10px;color:var(--ok);margin-left:4px}
+.note{font-size:13.5px;color:var(--muted)} .note b{color:var(--ink);font-weight:600}
+
+.prog{background:var(--panel);border:1px solid var(--line);padding:12px 14px;display:flex;flex-direction:column;gap:8px}
+.prog .row{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap}
+.prog .pct{font-family:var(--mono);font-size:26px;font-weight:500;font-variant-numeric:tabular-nums;color:var(--copper)}
+.prog .now{font-size:13px;color:var(--muted)} .prog .now b{color:var(--ink);font-weight:600}
+.pbar{display:flex;height:14px;background:var(--panel2);border:1px solid var(--line);overflow:hidden}
+.pbar .seg{position:relative;border-right:2px solid var(--panel);background:var(--panel2);overflow:hidden}
+.pbar .seg:last-child{border-right:0}
+.pbar .fill{position:absolute;left:0;top:0;bottom:0;background:var(--copper);transition:width .6s ease}
+.pbar .seg.done .fill{background:var(--ok)}
+.pbar .seg.active .fill{background:var(--copper);background-image:repeating-linear-gradient(135deg,rgba(255,255,255,.22) 0 6px,transparent 6px 12px)}
+.plegend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.plegend span b{font-weight:600;color:var(--ink)}
+.plegend i{display:inline-block;width:8px;height:8px;margin-right:5px;vertical-align:0}
+@media (prefers-reduced-motion:reduce){.pbar .fill{transition:none}}
+/* compare workspace */
+.ws{background:var(--panel);border:1px solid var(--line);display:flex;flex-direction:column}
+.wshead{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;justify-content:space-between;padding:10px 12px;border-bottom:1px solid var(--line)}
+.pick{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.pick .pk{display:flex;gap:6px;align-items:center}
+[hidden]{display:none!important}
+.pick .tag{font-family:var(--mono);font-size:11px;padding:2px 7px;color:#fff}
+.tagL{background:#9c3b3b} .tagR{background:#2f7d55}
+select{background:var(--panel2);border:1px solid var(--line);padding:4px 6px;max-width:210px}
+.btn{background:var(--panel2);border:1px solid var(--line);padding:4px 10px;cursor:pointer}
+.btn:hover{border-color:var(--copper)}
+.btn[aria-pressed="true"]{background:var(--copper-soft);border-color:var(--copper)}
+.seg{display:inline-flex;border:1px solid var(--line)}
+.seg button{background:var(--panel2);border:0;border-right:1px solid var(--line);padding:4px 10px;cursor:pointer;font-size:13px}
+.seg button:last-child{border-right:0}
+.seg button[aria-pressed="true"]{background:var(--copper-soft);box-shadow:inset 0 -2px 0 var(--copper)}
+.tools{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;padding:8px 12px;border-bottom:1px solid var(--line);font-size:13px}
+.tools .grp{display:flex;gap:6px;align-items:center}
+.layerchips{display:flex;flex-wrap:wrap;gap:4px}
+.layerchips button{font-family:var(--mono);font-size:11.5px;border:1px solid var(--line);background:var(--panel2);padding:3px 8px;cursor:pointer;display:flex;gap:5px;align-items:center}
+.layerchips button[aria-pressed="true"]{border-color:var(--ink)}
+.layerchips .sw{width:9px;height:9px;display:inline-block}
+.layerchips button.miss{border-style:dashed;opacity:.8}
+.layerchips em{font-style:normal;font-size:10px;color:var(--warn);margin-left:2px}
+.seg button:disabled{opacity:.4;cursor:not-allowed}
+.view{position:relative;background:var(--frame);height:min(68vh,620px);min-height:320px;display:grid;grid-template-columns:1fr;gap:2px;user-select:none;touch-action:none;overflow:hidden}
+.view.two{grid-template-columns:1fr 1fr}
+@media (max-width:760px){.view.two{grid-template-columns:1fr;grid-template-rows:1fr 1fr;height:80vh}}
+.pane{position:relative;overflow:hidden;cursor:grab}
+.pane.drag{cursor:grabbing}
+.pane canvas{position:absolute;inset:0;width:100%;height:100%}
+.plabel{position:absolute;left:8px;top:6px;font-family:var(--mono);font-size:11px;color:var(--frame-ink);background:rgba(14,19,17,.8);padding:2px 7px;pointer-events:none;z-index:2;display:flex;gap:6px;align-items:center}
+.handle{position:absolute;top:0;bottom:0;width:18px;margin-left:-9px;cursor:ew-resize;z-index:3;display:flex;justify-content:center}
+.handle::before{content:"";width:2px;background:#fff;opacity:.85;height:100%}
+.handle span{position:absolute;top:50%;transform:translateY(-50%);background:#fff;color:#111;font-family:var(--mono);font-size:11px;padding:2px 4px;border-radius:2px}
+.wsfoot{display:flex;flex-wrap:wrap;gap:6px 18px;justify-content:space-between;padding:8px 12px;font-size:12.5px;color:var(--muted);font-variant-numeric:tabular-nums;border-top:1px solid var(--line)}
+.legend{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.legend i{display:inline-block;width:10px;height:10px;margin-right:5px;vertical-align:-1px}
+.kbd{font-family:var(--mono);font-size:11px;border:1px solid var(--line);padding:0 4px;border-radius:3px}
+
+.rtl{position:relative;padding:14px 12px 6px;border-bottom:1px solid var(--line)}
+.rtl input{width:100%;margin:0}
+#rmarks{position:absolute;left:12px;right:12px;top:2px;height:12px}
+#rmarks span{position:absolute;top:0;width:2px;height:12px;background:var(--copper);opacity:.8}
+#rmarks span:hover::after{content:attr(data-l);position:absolute;top:-18px;left:4px;white-space:nowrap;font-size:11px;background:var(--panel);border:1px solid var(--line);padding:0 5px;color:var(--ink)}
+/* overview */
+.main{display:grid;grid-template-columns:280px 1fr;gap:18px;align-items:start}
+@media (max-width:900px){.main{grid-template-columns:1fr}}
+.side{background:var(--panel);border:1px solid var(--line);padding:14px;display:flex;flex-direction:column;gap:10px}
+aside.side{position:sticky;top:calc(env(safe-area-inset-top,0px) + 10px)}
+@media (max-width:900px){aside.side{position:static}}
+.stk text{font-family:var(--mono);fill:var(--ink)} .stk .sub{fill:var(--muted)} .stk g{cursor:pointer}
+.stk g.sel rect.cu{stroke:var(--ink);stroke-width:1.5}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px}
+.card{background:var(--panel);border:1px solid var(--line);display:flex;flex-direction:column}
+.card.sel{border-color:var(--copper)}
+.card header{display:flex;justify-content:space-between;align-items:baseline;padding:9px 12px;gap:8px;border-bottom:1px solid var(--line)}
+.card header .nm{display:flex;gap:8px;align-items:center;font-weight:600;font-size:14px}
+.card .sw{width:11px;height:11px;display:inline-block}
+.card header .role{font-size:12px;color:var(--muted);text-align:right}
+.card .thumb{background:var(--frame);position:relative;cursor:zoom-in;border:0;padding:0;display:block;width:100%}
+.card .thumb img{display:block;width:100%;height:auto}
+.card .thumb span{position:absolute;right:6px;bottom:6px;font-family:var(--mono);font-size:10.5px;color:var(--frame-ink);background:rgba(14,19,17,.8);padding:1px 6px}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid var(--line)}
+.stats div{padding:7px 10px;border-right:1px solid var(--line);display:flex;flex-direction:column}
+.stats div:last-child{border-right:0}
+.stats b{font-family:var(--mono);font-weight:500;font-size:14px;font-variant-numeric:tabular-nums}
+.stats span{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+.delta{font-size:11px;font-family:var(--mono)} .up{color:var(--ok)} .dn{color:var(--bad)}
+section{display:flex;flex-direction:column;gap:10px}
+.tbl{overflow-x:auto;background:var(--panel);border:1px solid var(--line)}
+table{border-collapse:collapse;width:100%;font-size:13px;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:7px 11px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);font-weight:500;white-space:nowrap}
+tr:last-child td{border-bottom:0} tr.cur td{background:var(--copper-soft)} td.num{font-family:var(--mono);white-space:nowrap}
+.pill{display:inline-block;font-family:var(--mono);font-size:11px;padding:1px 7px;border-radius:3px;white-space:nowrap}
+.p-ok{background:var(--ok-bg);color:var(--ok)} .p-warn{background:var(--warn-bg);color:var(--warn)} .p-bad{background:var(--bad-bg);color:var(--bad)}
+.two-col{display:grid;grid-template-columns:1fr 1fr;gap:14px} @media (max-width:900px){.two-col{grid-template-columns:1fr}}
+ul.rev{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px;font-size:13.5px}
+.box2{background:var(--panel);border:1px solid var(--line);padding:14px 16px;display:flex;flex-direction:column;gap:8px}
+@media (prefers-reduced-motion:reduce){.dot.pulse{animation:none}}
+</style>
+
+<div class="wrap">
+  <header class="top">
+    <div style="display:flex;flex-direction:column;gap:6px;max-width:760px">
+      <div class="meta" id="metaline"></div>
+      <h1>Layer monitor</h1>
+      <p class="muted" id="intro"></p>
+    </div>
+    <div class="live" role="status" aria-live="polite">
+      <span class="dot" id="dot"></span>
+      <span id="refresh">Loading…</span>
+      <button id="refreshnow" title="Check for new data now">Refresh</button>
+    </div>
+  </header>
+
+  <div class="prog" id="prog" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-label="Overall work progress"></div>
+
+  <div class="status" id="status"></div>
+
+  <div style="display:flex;flex-direction:column;gap:8px">
+    <div class="steps" role="group" aria-label="Layout step" id="steps"></div>
+    <p class="note" id="stepnote"></p>
+  </div>
+
+  <section class="ws" id="ws" aria-label="Compare layers">
+    <div class="wshead">
+      <div class="pick">
+        <div class="pk"><span class="tag tagL">A</span><select id="lstep" aria-label="Left step"></select><select id="llayer" aria-label="Left layer"></select></div>
+        <button class="btn" id="swap" title="Swap sides">⇄</button>
+        <div class="pk"><span class="tag tagR">B</span><select id="rstep" aria-label="Right step"></select><select id="rlayer" aria-label="Right layer"></select></div>
+        <label style="font-size:12.5px;display:flex;gap:5px;align-items:center"><input type="checkbox" id="link" checked> same layer on both sides</label>
+      </div>
+      <div class="seg" id="modes" role="group" aria-label="Compare mode">
+        <button data-m="side" aria-pressed="true">Side by side</button><button data-m="swipe">Swipe</button><button data-m="overlay">Overlay</button><button data-m="diff">Diff</button><button data-m="blink">Blink</button>
+      </div>
+    </div>
+    <div class="tools">
+      <div class="layerchips" id="chips" role="group" aria-label="Layer"></div>
+      <button class="btn" id="zones" aria-pressed="true" title="Show or hide copper pours (z)">Zones: on</button>
+      <div class="grp" id="opgrp" hidden><label for="op">B opacity</label><input type="range" id="op" min="0" max="100" value="50"></div>
+      <div class="grp"><button class="btn" id="zout" title="Zoom out">−</button><span id="zlabel" class="mono" style="min-width:48px;text-align:center">100%</span><button class="btn" id="zin" title="Zoom in">+</button><button class="btn" id="zfit">Fit</button><button class="btn" id="z1">1:1</button></div>
+      <div class="grp" id="hunkgrp"><button class="btn" id="hprev" title="Previous change (p)">◀</button><span id="hlabel" class="mono" style="min-width:96px;text-align:center">changes</span><button class="btn" id="hnext" title="Next change (n)">▶</button></div>
+    </div>
+    <div class="view two" id="view"></div>
+    <div class="wsfoot">
+      <div class="legend" id="legend"></div>
+      <div id="readout">Scroll to zoom, drag to pan. Keys: <span class="kbd">[</span> <span class="kbd">]</span> layer · <span class="kbd">n</span> <span class="kbd">p</span> change · <span class="kbd">d</span> diff · <span class="kbd">s</span> swap · <span class="kbd">z</span> zones · <span class="kbd">f</span> fit</div>
+    </div>
+  </section>
+
+  <section class="ws" id="rp" aria-label="Routing replay">
+    <div class="wshead">
+      <div class="pick"><h2 style="font-size:15px;margin-right:6px">Routing replay</h2><select id="rpass" aria-label="Routing pass"></select><span id="rpmeta" class="muted" style="font-size:12.5px"></span></div>
+      <div class="layerchips" id="rlayers" role="group" aria-label="Replay layer"></div>
+    </div>
+    <div class="tools">
+      <button class="btn" id="rplay" style="min-width:84px">▶ Play</button>
+      <div class="grp"><span>Clock</span><div class="seg" id="rclock"><button data-c="even" aria-pressed="true" title="Every event gets equal time">Even</button><button data-c="real" title="Router's own pace">Real time</button></div></div>
+      <div class="grp"><label for="rspeed">Speed</label><select id="rspeed"></select></div>
+      <button class="btn" id="rfollow" aria-pressed="false" title="Stick to the newest event while a pass is running">Follow live</button>
+      <button class="btn" id="rfit">Fit</button>
+      <div class="grp"><select id="rexdur" aria-label="Video length"><option value="15">15 s</option><option value="30" selected>30 s</option><option value="60">60 s</option></select><select id="rexres" aria-label="Video width"><option value="1280">1280 px</option><option value="1920" selected>1920 px</option></select><button class="btn" id="rexport">Export MP4</button></div>
+      <span id="rexstat" class="muted" style="font-size:12.5px"></span>
+    </div>
+    <div class="rtl"><div id="rmarks"></div><input type="range" id="rscrub" min="0" max="0" value="0" step="1" aria-label="Replay position"></div>
+    <div class="view" id="rview"><div class="pane" id="rpane"><canvas id="rcv"></canvas><div class="plabel" id="rlabel"></div></div></div>
+    <div class="wsfoot"><div id="rstats" class="mono" style="font-size:12px"></div>
+      <div class="legend"><span><i style="background:#ffffff;outline:1px solid var(--line)"></i>just laid</span><span><i style="background:var(--del)"></i>ripped up</span><span><i style="background:#ffb86b"></i>restored</span><span><i style="background:#c9d2cd;border-radius:50%"></i>via</span></div></div>
+  </section>
+
+  <div class="main">
+    <aside class="side">
+      <h2>Stackup</h2>
+      <p class="muted" style="font-size:12.5px" id="stknote"></p>
+      <svg class="stk" id="stk" viewBox="0 0 300 318" width="100%" role="img" aria-label="Stackup cross-section"></svg>
+      <p class="muted" style="font-size:12px" id="rulesnote"></p>
+    </aside>
+    <div style="display:flex;flex-direction:column;gap:10px">
+      <h2>All layers at this step</h2>
+      <div class="grid" id="grid"></div>
+    </div>
+  </div>
+
+  <section>
+    <h2>Step history</h2>
+    <div class="tbl"><table id="hist"></table></div>
+    <p class="muted" style="font-size:12.5px">"Real errors" are copper, clearance, hole and connectivity checks from KiCad's own DRC with zones refilled. "Import warnings" are silkscreen, text-size and padstack notes carried in imported footprints.</p>
+  </section>
+
+  <section id="railsec">
+    <h2>High-current rails</h2>
+    <div class="tbl"><table id="rails"></table></div>
+    <p class="muted" style="font-size:12.5px">"Wide path" ignores every track narrower than 0.5 mm: it passes only when source and load parts are joined by pours, planes, vias or wide tracks alone.</p>
+  </section>
+
+  <div class="two-col">
+    <div class="box2"><h2>How each layer is used</h2><ul class="rev" id="roles"></ul></div>
+    <div class="box2"><h2>For your review</h2><ul class="rev" id="review"></ul></div>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/mp4-muxer@5.2.1/build/mp4-muxer.js"></script>
+<script>
+/*SCRIPT*/
+</script>

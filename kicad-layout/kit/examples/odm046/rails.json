@@ -1,0 +1,8 @@
+{"VBAT": {"from": ["D5","D6"], "to": ["C39","C42","C44","C52","Q6"], "amps": 2.0, "desc": "Battery in (4S-12S)"},
+ "Net-(U11-SW)": {"from": ["Q6"], "to": ["L1","Q7"], "amps": 2.5, "desc": "LM5149 switch node"},
+ "Net-(U11-ISNS+)": {"from": ["L1"], "to": ["R130"], "amps": 2.5, "desc": "Inductor to 4 mOhm shunt"},
+ "12V": {"from": ["R130"], "to": ["C46","C47","C56","C59","U12"], "amps": 2.0, "desc": "12 V rail"},
+ "Net-(U12-SW)": {"from": ["U12"], "to": ["L2"], "amps": 2.2, "desc": "MP4423 switch node"},
+ "/FC_Power/5.2V_B": {"from": ["L2"], "to": ["C55","C58","Q4"], "amps": 2.0, "desc": "MP4423 out to ORing FET"},
+ "5V": {"from": ["Q4"], "to": ["C34","U10"], "amps": 2.0, "desc": "5 V after ORing"},
+ "GND": {"from": ["Q7"], "to": ["C39","C46"], "amps": 2.5, "desc": "Return", "plane": true}}
