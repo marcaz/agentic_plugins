@@ -181,6 +181,42 @@ class Search(_Router):
                 if plan:
                     yield plan
 
+    def bridge_partition(self):
+        """Jump a full-layer keepout when both endpoints have just one escape layer."""
+        if self.vias < 2 or len(self.gap.left) != 1 or len(self.gap.right) != 1:
+            return None
+        (a, layer), (b, other) = self.gap.left[0], self.gap.right[0]
+        if layer != other or not (a[0] == b[0] or a[1] == b[1]):
+            return None
+        from shapely import Point, get_parts
+        # A partial obstacle should still get the normal zero-via search.
+        barriers = (f.geom for f in self.geometry._index[layer].features
+                    if f.kind in ("no_tracks", "keepout"))
+        for wall in barriers:
+            parts = get_parts(self.geometry.outline.difference(wall))
+            if len(parts) < 2 or any(p.covers(Point(a)) and p.covers(Point(b)) for p in parts):
+                continue
+            axis = int(a[0] == b[0])
+            delta = b[axis] - a[axis]
+            stride = max(self.diameter // 2, self.gap.clearance)
+            for i in range(1, 13):
+                if 2*i*stride >= abs(delta) or not self.budget.take(self.gap.ids, "direct"):
+                    break
+                v, w = list(a), list(b)
+                step = i*stride if delta > 0 else -i*stride
+                v[axis] += step
+                w[axis] -= step
+                v, w = tuple(v), tuple(w)
+                if not self.via(v) or not self.via(w):
+                    continue
+                for bridge in self.layers:
+                    if bridge != layer:
+                        plan = self._plan([(a,layer),(v,layer),(v,bridge),
+                                           (w,bridge),(w,layer),(b,layer)])
+                        if plan:
+                            return plan
+        return None
+
     def route(self, step, vias, allowance, radius):
         """Grow alternating weighted A* fronts on a common lattice.
 
@@ -297,7 +333,7 @@ def candidates(board, report, limits, geometry, budget, links=None):
             continue
         search = Search(geometry, g, layers, budget)
         direct = search.straight()
-        plan = next(direct, None)
+        plan = next(direct, None) or search.bridge_partition()
         if plan:
             yielded.add(g.net)
             yield plan
