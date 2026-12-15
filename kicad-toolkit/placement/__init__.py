@@ -6,6 +6,7 @@ refilled candidate can establish connectivity, clearances and rule compliance.
 from collections import Counter, defaultdict
 from itertools import chain, pairwise
 from math import isqrt
+from time import perf_counter
 
 import pcbnew as k
 from shapely import box
@@ -38,13 +39,7 @@ def _fixed(item):
     return item.IsLocked() or item.GetParentGroup() is not None
 
 
-def _targets(fp, pads, tracks, gaps, layers, objective):
-    # Moving even an unselected pad could break existing copper. Only handle
-    # a free part or a single straight lead ending at a pad centre.
-    attached = [(pad, t) for pad in pads for t in tracks
-                if t.GetNetname() == pad.GetNetname()
-                and any(pad.IsOnLayer(l) and t.IsOnLayer(l) for l in layers)
-                and t.HitTest(pad.GetBoundingBox(), False)]
+def _targets(fp, pads, attached, gaps, objective):
     if attached:
         if objective != "length" or len(attached) != 1:
             return
@@ -121,11 +116,14 @@ def _translations(start, target):
 
 
 def propose(board, report, limits):
-    """Translate explicitly selected parts toward airwire or trace endpoints."""
+    """Reconnect selected parts toward airwire or trace endpoints."""
+    from .two_terminal import paired_moves
+    deadline = perf_counter() + limits["max_seconds"] if limits.get("max_seconds") else None
     movable = limits.get("movable", ())
-    cap = limits.get("max_candidates", 3)
-    if not movable or isinstance(movable, str) or cap <= 0:
+    remaining = limits.get("max_candidates", 3)
+    if not movable or isinstance(movable, str) or remaining <= 0:
         return
+    expansions = iter(range(limits.get("max_expansions", 5000)))
     opens = report.get("unconnected_items", ())
     objective = limits.get("objective") or ("opens" if opens else "length")
     if objective not in ("opens", "length"):
@@ -153,6 +151,8 @@ def propose(board, report, limits):
     geometry = None
     seen = set()
     for fp in sorted(footprints, key=lambda f: f.GetReference()):
+        if deadline and perf_counter() >= deadline:
+            return
         ref = fp.GetReference()
         if not ref or ref not in movable or refs[ref] != 1 or _fixed(fp):
             continue
@@ -166,7 +166,21 @@ def propose(board, report, limits):
                      for f in footprints if f.GetReference() != ref]
         obstacles.extend(z.GetBoundingBox() for z in board.Zones()
                          if z.GetIsRuleArea() and (z.GetDoNotAllowFootprints() or z.GetDoNotAllowPads()))
-        for pad, other, target in _targets(fp, pads, tracks, gaps, layers, objective):
+        attached = [(pad, t) for pad in pads for t in tracks
+                    if t.GetNetname() == pad.GetNetname()
+                    and any(pad.IsOnLayer(l) and t.IsOnLayer(l) for l in layers)
+                    and t.HitTest(pad.GetBoundingBox(), False)]
+        if len(pads) == 2 and all(gaps[_uid(p)] or any(a is p for a, _ in attached)
+                                  for p in pads):
+            # Never fall back to moving just one of two known leads.
+            for plan in paired_moves(board, fp, pads, attached, gaps, unique, obstacles,
+                                     objective, limits, deadline, expansions):
+                yield plan
+                remaining -= 1
+                if not remaining:
+                    return
+            continue
+        for pad, other, target in _targets(fp, pads, attached, gaps, objective):
             net = pad.GetNetname()
             if not net or ("nets" in limits and net not in limits["nets"]) or _uid(other) not in unique:
                 continue
@@ -178,6 +192,8 @@ def propose(board, report, limits):
             start = tuple(pad.GetPosition())
             pos = fp.GetPosition()
             for end, delta in _translations(start, target):
+                if next(expansions, None) is None or (deadline and perf_counter() >= deadline):
+                    return
                 move = [pos.x + delta.x, pos.y + delta.y, fp.GetOrientationDegrees()]
                 if max(abs(move[0]), abs(move[1])) >= 2**31:
                     continue
@@ -193,5 +209,6 @@ def propose(board, report, limits):
                         continue
                     seen.add(key)
                     yield dict(net=net, objective=objective, moves={ref: move}, **copper)
-                    if len(seen) >= cap:
+                    remaining -= 1
+                    if not remaining:
                         return

@@ -1,16 +1,63 @@
 """Read-only, DRC-driven copper proposals. All coordinates and sizes are in nm."""
+from collections import Counter
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from heapq import heappop, heappush
 from itertools import chain, count, pairwise, product
 from math import hypot, inf
+from time import perf_counter
 
 import pcbnew
 
 
 _DIRECTIONS = ((1, 0), (1, 1), (0, 1), (-1, 1),
                (-1, 0), (-1, -1), (0, -1), (1, -1))
-_MAX_EXPANSIONS = 5000
+_DEFAULT_EXPANSIONS = 100_000
+_PER_GAP = 5_000
+
+
+class _Budget:
+    """One counter for the entire iterator, including retries after a yield.
+
+    An expansion checks a direct path or settles a search state. Discarding a
+    duplicate queue entry or an impassable incoming edge expands no state.
+    """
+
+    def __init__(self, limits):
+        seconds = limits.get("max_seconds", 0)
+        self.deadline = perf_counter() + seconds if seconds else inf
+        self.maximum = limits.get("max_expansions", _DEFAULT_EXPANSIONS)
+        self.per_gap = limits.get("max_expansions_per_gap", _PER_GAP)
+        self.used = 0
+        self.by_gap = Counter()
+        self.by_method = dict(direct=0, dense=0, classic=0)
+        self.candidates = 0
+        self.cap = limits.get("max_candidates", 32)
+
+    def stopped(self):
+        if self.used >= self.maximum:
+            return "max_expansions"
+        if self.candidates >= self.cap:
+            return "max_candidates"
+        if perf_counter() >= self.deadline:
+            return "max_seconds"
+        return None
+
+    def available(self, ids):
+        return self.by_gap[ids] < self.per_gap and not self.stopped()
+
+    def take(self, ids, method):
+        if not self.available(ids):
+            return False
+        self.by_gap[ids] += 1
+        self.by_method[method] += 1
+        self.used += 1
+        return True
+
+    def stats(self):
+        return dict(expansions=self.used, max_expansions=self.maximum,
+                    max_expansions_per_gap=self.per_gap, expansions_by_method=dict(self.by_method),
+                    candidates=self.candidates, stopped=self.stopped())
 
 
 class _RoutingView:
@@ -55,6 +102,7 @@ def _anchors(item):
 
 @dataclass(frozen=True)
 class _Gap:
+    ids: tuple
     net: str
     pairs: tuple
     starts: tuple
@@ -63,17 +111,27 @@ class _Gap:
     width: int
 
 
-def _gaps(board, report, constraints, layers):
+def _items(board):
     # Descriptions are localized and positions can be rounded or point at
     # the far end of a track. The board is authoritative for both items.
-    by_id = {i.m_Uuid.AsString(): i for i in chain(board.GetPads(), board.GetTracks())}
-    settings = board.GetDesignSettings()
+    by_id = {}
+    for item in chain(board.GetPads(), board.GetTracks()):
+        uid = item.m_Uuid.AsString()
+        by_id[uid] = item if uid not in by_id else None
+    return {uid: item for uid, item in by_id.items() if item is not None}
+
+
+def _reported_pairs(by_id, report, constraints, deadline):
     seen = set()
     for entry in report.get("unconnected_items", ()):
-        items = entry.get("items", ())
-        if len(items) != 2:
+        if perf_counter() >= deadline:
+            break
+        items = entry.get("items") if isinstance(entry, dict) else None
+        if not isinstance(items, (list, tuple)) or len(items) != 2:
             continue
-        ids = tuple(sorted(i.get("uuid", "") for i in items))
+        if not all(isinstance(i, dict) and isinstance(i.get("uuid"), str) for i in items):
+            continue
+        ids = tuple(sorted(i["uuid"] for i in items))
         if ids in seen or ids[0] == ids[1] or not all(i in by_id for i in ids):
             continue
         seen.add(ids)
@@ -83,6 +141,12 @@ def _gaps(board, report, constraints, layers):
             continue
         if "nets" in constraints and net not in constraints["nets"]:
             continue
+        yield ids, net, a, b
+
+
+def _gaps(board, report, constraints, layers, deadline=inf):
+    settings = board.GetDesignSettings()
+    for ids, net, a, b in _reported_pairs(_items(board), report, constraints, deadline):
         starts = tuple(l for l in layers if a.IsOnLayer(l))
         ends = tuple(l for l in layers if b.IsOnLayer(l))
         if not starts or not ends:
@@ -92,7 +156,7 @@ def _gaps(board, report, constraints, layers):
         width = min(widths, default=settings.GetCurrentTrackWidth())
         clearance = max(settings.m_MinClearance, a.GetOwnClearance(starts[0]),
                         b.GetOwnClearance(ends[0]))
-        yield _Gap(net, pairs, starts, ends, clearance, max(settings.m_TrackMinWidth, width))
+        yield _Gap(ids, net, pairs, starts, ends, clearance, max(settings.m_TrackMinWidth, width))
 
 
 def _simplify(points):
@@ -107,10 +171,11 @@ def _simplify(points):
 
 
 class _Router:
-    def __init__(self, geometry, gap, layers, length, vias, diameter, drill):
+    def __init__(self, geometry, gap, layers, length, vias, diameter, drill, budget):
         self.geometry, self.gap, self.layers = geometry, gap, layers
         self.length, self.vias = length, vias
         self.diameter, self.drill = diameter, drill
+        self.budget = budget
 
     def _legal(self, layer, a, b):
         return self.geometry.legal_segment(self.gap.net, layer, a, b,
@@ -148,11 +213,13 @@ class _Router:
             for layer in self.gap.starts:
                 if layer in self.gap.ends:
                     for points in _corners(a, b):
+                        if not self.budget.take(self.gap.ids, "direct"):
+                            return
                         plan = self._plan([(p, layer) for p in points])
                         if plan:
                             return plan
 
-    def search(self, step, reverse=False):
+    def search(self, step, reverse, allowance):
         """Bounded weighted A*. Keep incoming direction in the state for bend cost."""
         gap = self.gap
         if not self.vias and set(gap.starts).isdisjoint(gap.ends):
@@ -187,9 +254,7 @@ class _Router:
             for layer in gap.starts:
                 push(None, (a, layer, None, 0), 0, 0)
 
-        for _ in range(_MAX_EXPANSIONS):
-            if not queue:
-                break
+        while queue and allowance and self.budget.available(gap.ids):
             _, _, cost, length, state = heappop(queue)
             if best[state] < cost:
                 continue
@@ -201,6 +266,9 @@ class _Router:
                     continue
             elif used and not via_ok(at):
                 continue
+            if not self.budget.take(gap.ids, "classic"):
+                return
+            allowance -= 1
             if layer in gap.ends:
                 for goal in sorted(goals, key=lambda g: (_octile(at, g), g)):
                     if _octile(at, goal) > 4 * step:
@@ -230,14 +298,48 @@ class _Router:
                         push(state, (at, other, None, used + 1), length, cost + via_cost)
 
 
-def propose(board, report: dict, constraints: dict):
-    """Yield independent candidates against this board, shortest direct gaps first."""
-    limit = constraints.get("max_candidates", 32)
-    if limit <= 0 or not report.get("unconnected_items"):
+def _run(board, report, constraints, budget, links=None):
+    if budget.stopped() or not report.get("unconnected_items"):
         return
-    from geometry import BoardGeometry
+    import geometry
+    from .dense import candidates
 
-    geometry = BoardGeometry(_RoutingView(board))
+    snapshot = geometry.routing_snapshot(_RoutingView(board))
+    if constraints.get("strategy") == "classic":
+        plans = _classic(board, report, constraints, snapshot, budget)
+    else:
+        plans = candidates(board, report, constraints, snapshot, budget, links)
+    for plan in plans:
+        budget.candidates += 1
+        yield plan
+        if budget.candidates >= budget.cap:
+            break
+
+
+def propose(board, report: dict, constraints: dict, *, stats=None):
+    """Yield independent plans. Optional stats reflect this iterator's own work."""
+    budget = _Budget(constraints)
+    for plan in _run(board, report, constraints, budget):
+        if stats is not None:
+            stats.update(budget.stats())
+        yield plan
+    if stats is not None:
+        stats.update(budget.stats())
+
+
+def analyze(board, report, limits):
+    """Describe islands and count work from one bounded, unvalidated search."""
+    from .dense import _links, diagnostics
+    budget = _Budget(limits)
+    layers = [i for i in board.GetEnabledLayers().CuStack()
+              if "layers" not in limits or i in limits["layers"]]
+    links = _links(board, report, limits, layers, budget.deadline)
+    for _ in _run(board, report, limits, budget, links):
+        pass
+    return diagnostics(report, limits, layers, links, budget)
+
+
+def _classic(board, report, constraints, geometry, budget):
     layers = tuple(l for l in geometry.layers if l in constraints.get("layers", geometry.layers))
     length = (round(constraints["max_added_length_mm"] * 1_000_000)
               if "max_added_length_mm" in constraints else inf)
@@ -248,33 +350,37 @@ def propose(board, report: dict, constraints: dict):
     drill = max(settings.m_MinThroughDrill, settings.GetCurrentViaDrill())
     diameter = max(settings.m_ViasMinSize, settings.GetCurrentViaSize(),
                    drill + 2 * settings.m_ViasMinAnnularWidth)
-    gaps = sorted(_gaps(board, report, constraints, layers),
+    gaps = sorted(_gaps(board, report, constraints, layers, budget.deadline),
                   key=lambda g: (_octile(*g.pairs[0]), g.net, g.pairs))
     pending = []
     for gap in gaps:
-        if _octile(*gap.pairs[0]) > length:
+        if budget.stopped() or _octile(*gap.pairs[0]) > length:
             break
-        router = _Router(geometry, gap, layers, length, vias, diameter, drill)
+        local = constraints.get("per_net", {}).get(gap.net, {})
+        cap = min(vias, local.get("max_added_vias", vias))
+        available = length
+        if "max_added_length_mm" in local:
+            available = min(length, round(local["max_added_length_mm"] * 1_000_000))
+        if _octile(*gap.pairs[0]) > available:
+            continue
+        router = _Router(geometry, gap, layers, available, cap, diameter, drill, budget)
         plan = router.direct()
         if plan:
             yield plan
-            limit -= 1
-            if not limit:
-                return
         else:
             pending.append(router)
     # Try all local detours first. A coarser lattice reaches longer bypasses
     # within the same expansion budget. Reverse it to shift the grid origin.
-    for step, reverse in ((150_000, False), (300_000, False), (300_000, True),
-                          (450_000, False), (450_000, True)):
+    attempts = ((150_000, False), (300_000, False), (300_000, True),
+                (450_000, False), (450_000, True))
+    for step, reverse in attempts:
         retry = []
         for router in pending:
-            plan = router.search(step, reverse)
+            if budget.stopped():
+                return
+            plan = router.search(step, reverse, budget.per_gap // len(attempts))
             if plan:
                 yield plan
-                limit -= 1
-                if not limit:
-                    return
             else:
                 retry.append(router)
         pending = retry

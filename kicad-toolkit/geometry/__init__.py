@@ -5,6 +5,9 @@ physical geometry and board minima. It neither runs custom DRC nor refills
 zones. Rebuild after board changes.
 """
 from dataclasses import dataclass
+from contextlib import contextmanager
+from contextvars import ContextVar
+from copy import copy
 from itertools import chain
 
 import pcbnew as k
@@ -13,6 +16,29 @@ from shapely.geometry import LineString, Point, Polygon
 
 
 _ERROR = 100  # nm, maximum error requested for KiCad's curved copper
+_routing_cache = ContextVar("routing_cache", default=None)
+
+
+@contextmanager
+def copper_search():
+    """Scope spatial reuse to one project with immutable footprints, rules and outline."""
+    token = _routing_cache.set([])
+    try:
+        yield
+    finally:
+        _routing_cache.reset(token)
+
+
+def routing_snapshot(board):
+    """Routing view excludes mutable pours. Always rebuild outside copper-only searches."""
+    cache = _routing_cache.get()
+    if cache is None:
+        return BoardGeometry(board)
+    if not cache:
+        cache.append(BoardGeometry(board))
+    else:
+        cache[0] = cache[0].with_tracks(board)
+    return cache[0]
 
 
 def _ring(c):
@@ -102,6 +128,7 @@ class BoardGeometry:
         sh.prepare(self.outline)
         features = {layer: [] for layer in self.layers}
         self._tracks(features, board)
+        self._track_counts = {layer: len(items) for layer, items in features.items()}
         for fp in board.GetFootprints():
             self._pads(features, fp)
             for z in fp.Zones():
@@ -113,6 +140,21 @@ class BoardGeometry:
         for item in board.GetDrawings():
             self._drawing(features, item, settings.m_MaxError)
         self._index = {layer: _Layer(items) for layer, items in features.items()}
+
+    def with_tracks(self, board):
+        """Share static obstacles and unmodified layer trees across copper-only steps."""
+        updated = copy(self)
+        updated._index = self._index.copy()
+        updated._track_counts = self._track_counts.copy()
+        tracks = {layer: [] for layer in self.layers}
+        self._tracks(tracks, board)
+        for layer, items in tracks.items():
+            saved = self._index[layer].features
+            n = self._track_counts[layer]
+            if items != saved[:n]:
+                updated._index[layer] = _Layer(items + saved[n:])
+                updated._track_counts[layer] = len(items)
+        return updated
 
     def _tracks(self, features, board):
         for t in board.GetTracks():

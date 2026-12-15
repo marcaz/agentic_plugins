@@ -47,7 +47,10 @@ def verify(request):
         else:
             stage(actual, plan, limits)
         baseline = request.get("baseline") or check(before)
-        verdict = validate(before, actual, baseline, check(actual), plan, limits)
+        # IPC and file serializations may differ in order. Only rebind after the
+        # disk fingerprint, review digest and full canonical comparison above.
+        replay = dict(plan, source_hash=fingerprint(before))
+        verdict = validate(before, actual, baseline, check(actual), replay, limits)
         require(verdict["accepted"], str(verdict["reasons"]))
         require(fingerprint(source) == plan["source_hash"], "Source changed during check")
         return {"baseline":baseline, "summary": verdict,
@@ -98,7 +101,8 @@ def rollback(source, receipt):
 
 
 def apply_candidate(source, plan, limits):
-    require(plan.get("source_hash") and plan.get("add") and not plan.get("edits") and not plan.get("moves"),
+    require(plan.get("version", 1) == 1 and "changes" not in plan
+            and plan.get("source_hash") and plan.get("add") and not plan.get("edits") and not plan.get("moves"),
             "Live application requires a fingerprinted additive route. Use copies for other edits")
     from kipy.board_types import Track, Via, ViaType
     from kipy.geometry import Vector2

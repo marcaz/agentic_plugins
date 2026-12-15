@@ -168,6 +168,103 @@ class ValidationTests(unittest.TestCase):
         self.plan["objective"] = "parity"
         self.rejected("unknown objective")
 
+    def multi_net(self):
+        board = core.load(self.base)
+        net = k.NETINFO_ITEM(board, "SIG")
+        board.Add(net)
+        for i in (1, 2, 4):
+            fp = board.FindFootprintByReference(f"J{i}")
+            pad = k.PAD(fp)
+            pad.SetNumber("2")
+            pad.SetPosition(k.VECTOR2I(point(i)[0], 1_000_000))
+            pad.SetSize(k.VECTOR2I(500_000, 500_000))
+            pad.SetNet(net)
+            fp.Add(pad)
+        self.parallel = [[point(i)[0], 1_000_000] for i in (1, 2, 3)]
+        line = dict(layer=k.F_Cu, width=200_000, points=self.parallel[:2])
+        core.apply(board, dict(net="SIG", add=[line]), {})
+        self.other = next(t.m_Uuid.AsString() for t in board.GetTracks() if t.GetNetname() == "SIG")
+        self.assertTrue(k.SaveBoard(str(self.base), board, True))
+        self.plan = dict(version=2, net="GND", objective="opens", changes=[
+            dict(net="GND", add=[segment(2, 3)]),
+            dict(net="SIG", edits={self.other: self.parallel[::2]})])
+        return dict(nets=["GND"], strategy="reroute", reroute_nets=["SIG"], repair_radius_mm=20)
+
+    def test_v2_whole_plan_replay_and_secondary_scope(self):
+        limits = self.multi_net()
+        self.stage(**limits)
+        result = self.verdict(**limits)
+        self.assertTrue(result["accepted"], result)
+        self.assertEqual(result["after"]["length_mm"], 40)
+        self.rejected("strategy", **dict(limits, strategy="dense"))
+        self.rejected("blocker", **dict(limits, reroute_nets=["sig"]))
+        self.rejected("protected", **dict(limits, protected_nets=["SIG"]))
+        self.plan["changes"][1]["edits"][self.other] = self.parallel[:2]
+        self.rejected("geometry", **limits)
+        self.plan["changes"][1]["edits"] = {self.track: []}
+        self.rejected("scope", **limits)
+
+    def test_secondary_alone_cannot_justify_an_unchanged_primary(self):
+        limits = self.multi_net()
+        self.plan["changes"][0] = dict(net="GND", edits={self.track:[point(2),point(1)]})
+        self.stage(**limits)
+        self.rejected("primary net", **limits)
+
+    def test_v2_secondary_budget_and_connectivity(self):
+        limits = self.multi_net()
+        self.plan["changes"][1]["vias"] = [dict(at=self.parallel[-1], diameter=600_000, drill=300_000)]
+        self.stage(**limits)
+        self.rejected("per-net length budget for SIG", per_net={"SIG": {"max_added_length_mm": 9.999999}},
+                      **limits)
+        self.rejected("per-net via budget for SIG", per_net={"SIG": {"max_added_vias": 0}}, **limits)
+        result = self.verdict(per_net={"SIG": {"max_added_length_mm": 10, "max_added_vias": 1}}, **limits)
+        self.assertTrue(result["accepted"], result)
+        self.plan["changes"][1]["edits"][self.other] = self.parallel[1:]
+        self.stage(**limits)
+        self.rejected("disconnected", **limits)
+
+    def test_v2_pair_assessed_after_both_changes_and_v1_checked(self):
+        limits = self.multi_net()
+        pair = dict(nets=["GND", "SIG"], width_mm=0.2, gap_mm=0.8, max_skew_mm=0, max_via_delta=0)
+        self.stage(**limits)
+        result = self.verdict(differential_pairs=[pair], **limits)
+        self.assertTrue(result["accepted"], result)
+        self.rejected("gap", differential_pairs=[dict(pair, gap_mm=0.799999)], **limits)
+        self.plan = dict(self.plan["changes"][0], objective="opens")
+        self.stage()
+        self.rejected("skew", differential_pairs=[pair])
+        self.rejected("per-net length", per_net={"GND": {"max_added_length_mm": 9}})
+
+    def test_v2_move_requires_explicit_selection(self):
+        self.multi_net()
+        # Move the shared end of both leads, keeping their J1 ends fixed.
+        x = point(2)[0] + 1_000_000
+        self.plan["moves"] = {"J2": [x, 0, 0]}
+        ground, signal = self.plan["changes"]
+        ground["edits"] = {self.track: [point(1), [x, 0]]}
+        ground["add"][0]["points"] = [[x, 0], point(3)]
+        signal["edits"] = {self.other: [self.parallel[0], [x, 1_000_000]]}
+        limits = dict(nets=["GND", "SIG"], movable=["J2"])
+        self.stage(**limits)
+        result = self.verdict(**limits)
+        self.assertTrue(result["accepted"], result)
+        self.rejected("selection", movable=["J2"])
+        self.rejected("selection", movable=["J2"], nets=["GND"], reroute_nets=["SIG"])
+
+    def test_stale_plan_and_snapshot_change_during_validation(self):
+        self.stage()
+        self.plan["source_hash"] = "stale"
+        self.rejected("Stale project")
+        self.plan["source_hash"] = core.fingerprint(self.base)
+        check_components = v._components
+
+        def mutate(board):
+            self.trial.with_suffix(".kicad_dru").touch()
+            return check_components(board)
+
+        with patch.object(v, "_components", side_effect=mutate):
+            self.rejected("Stale project")
+
     def test_trusted_scope_and_unplanned_geometry(self):
         self.stage()
         self.rejected("protected", protected_nets=["GND"])
@@ -199,6 +296,14 @@ class ValidationTests(unittest.TestCase):
         self.stage()
         self.trial.with_suffix(".kicad_dru").write_text("(version 1)")
         self.rejected("rules")
+
+    def test_separately_bound_candidate_cannot_change_a_child_sheet(self):
+        self.base.with_suffix(".kicad_sch").write_text('(property "Sheetfile" "child.kicad_sch")')
+        (self.base.parent / "child.kicad_sch").write_text("(kicad_sch)")
+        self.trial = core.copy_project(self.base, self.base.parent / "other")
+        core.stage(self.trial, self.plan, {})
+        (self.trial.parent / "child.kicad_sch").write_text("(kicad_sch)\n")
+        self.rejected("child.kicad_sch")
 
     def test_embedded_board_setting_and_ignored_checks(self):
         self.stage()

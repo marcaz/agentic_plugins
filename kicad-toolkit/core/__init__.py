@@ -1,5 +1,7 @@
 """Project snapshots and strict candidate writer. All geometry is in nanometres."""
+from collections import Counter, defaultdict
 import hashlib
+from itertools import chain, pairwise
 import json
 import math
 from pathlib import Path
@@ -104,8 +106,172 @@ def _size(v):
     return v
 
 
+def _placement_pose(board, ref, pose, names, limits, v2):
+    """Resolve an exact, unique reference and authorize everything that would move."""
+    movable = limits.get("movable", [])
+    require(isinstance(movable, list) and isinstance(ref, str) and ref.strip() and ref in movable,
+            "Unauthorized placement")
+    matches = [f for f in board.GetFootprints() if f.GetReference() == ref]
+    require(len(matches) == 1, "Missing or ambiguous footprint")
+    fp = matches[0]
+    children = chain([fp], fp.Pads(), fp.GraphicalItems(), fp.GetFields(), fp.Points())
+    require(not any(i.IsLocked() or i.GetParentGroup() for i in children)
+            and not any(fp.Groups()), "Locked or grouped footprint or child")
+    graphics = chain(fp.GraphicalItems(), fp.GetFields())
+    require(not any(fp.Zones()) and not any(i.IsOnLayer(k.Edge_Cuts) for i in graphics),
+            "Footprint contains zones or Edge.Cuts")
+    nets = {p.GetNetname() for p in fp.Pads() if p.GetNetname()}
+    require(not nets.intersection(limits.get("protected_nets", [])), "Protected pad")
+    require(names <= nets, "Move edits an unrelated net")
+    require(isinstance(pose, (list, tuple)) and len(pose) == 3, "Invalid placement pose")
+    x, y, angle = pose
+    position = _point((x, y))
+    require(type(angle) in (float, int) and math.isfinite(angle), "Invalid orientation")
+    origin = fp.GetPosition()
+    dx, dy = x - origin.x, y - origin.y
+    turn = math.remainder(angle - fp.GetOrientationDegrees(), 360)
+    require(dx or dy or not math.isclose(turn, 0, abs_tol=1e-12), "Unchanged placement")
+    if v2:
+        selected = limits.get("nets")
+        require(isinstance(selected, list) and nets <= set(selected), "Move requires explicit net selection")
+        radius = limits.get("repair_radius_mm", 5)
+        require(type(radius) in (int, float) and math.isfinite(radius) and radius > 0,
+                "Invalid repair radius")
+        radius = round(radius * 1_000_000)
+        # Match the planner's nearest-nm comparison without a floating-point distance.
+        require(dx*dx + dy*dy <= radius*radius + radius, "Move outside repair radius")
+    return fp, position, math.remainder(angle, 360)
+
+
+def _placement_additions(change, starts, targets):
+    """Follow new leads by exact (position, layer), crossing only at proposed vias."""
+    links = defaultdict(list)
+    layers = defaultdict(set)
+    for line in change.get("add", []):
+        layer = line["layer"]
+        for a, b in pairwise(line["points"]):
+            u, v = tuple(a), tuple(b)
+            links[u, layer].append((v, layer))
+            links[v, layer].append((u, layer))
+            layers[u].add(layer)
+            layers[v].add(layer)
+    for via in change.get("vias", []):
+        point = tuple(via["at"])
+        require(len(layers[point]) == 2, "Unrelated placement via")
+        first, second = layers.pop(point)
+        links[point, first].append((point, second))
+        links[point, second].append((point, first))
+    # Each path must start at an authorized anchor and finish on stationary copper.
+    # Consuming the edges also rejects disjoint islands, loops and branches.
+    for start in starts:
+        if len(links.get(start, ())) != 1:
+            continue
+        previous, node = None, start
+        while node in links:
+            neighbors = links.pop(node)
+            if previous is not None:
+                neighbors.remove(previous)
+            if not neighbors:
+                break
+            require(len(neighbors) == 1, "Branched placement lead")
+            previous, node = node, neighbors[0]
+        require(node in targets, "Placement lead misses stationary copper")
+    require(not links, "Unrelated placement copper")
+
+
+def _apply_placement(board, moves, changes, limits, *, v2):
+    """Authorize the original footprint and its leads before changing any copper."""
+    names = {change["net"] for change in changes}
+    poses = [_placement_pose(board, ref, pose, names, limits, v2) for ref, pose in moves.items()]
+    stack = list(board.GetEnabledLayers().CuStack())
+    tracks = {t.m_Uuid.AsString(): t for t in board.GetTracks()}
+    counts = Counter(i.m_Uuid.AsString() for i in chain(board.GetPads(), board.GetTracks()))
+    moved = set()
+    pads = defaultdict(set)
+    for fp, position, angle in poses:
+        # KiCad computes the actual rotated positions, including offset back-side pads.
+        trial = k.FOOTPRINT(fp)
+        trial.SetOrientationDegrees(angle)
+        trial.SetPosition(position)
+        destinations = {p.m_Uuid.AsString(): tuple(p.GetPosition()) for p in trial.Pads()}
+        for pad in fp.Pads():
+            uid = pad.m_Uuid.AsString()
+            require(counts[uid] == 1, "Ambiguous placement pad")
+            moved.add(uid)
+            for layer in stack:
+                if pad.IsOnLayer(layer):
+                    pads[pad.GetNetname()].add((tuple(pad.GetPosition()), destinations[uid], layer))
+
+    for change in changes:
+        net = change["net"]
+        edits = change.get("edits", {})
+        require(isinstance(edits, dict), "Invalid placement edits")
+        for uid, points in edits.items():
+            item = tracks.get(uid)
+            require(counts[uid] == 1 and item is not None and item.GetClass() == "PCB_TRACK"
+                    and item.GetNetname() == net and isinstance(points, list) and len(points) >= 2,
+                    "Invalid placement lead edit")
+            require(not item.IsLocked() and not item.GetParentGroup(), "Protected copper")
+            a, b = tuple(item.GetStart()), tuple(item.GetEnd())
+            ends = {tuple(points[0]), tuple(points[-1])}
+            require(any(layer == item.GetLayer() and old in (a, b)
+                        and ends == {new, b if old == a else a}
+                        for old, new, layer in pads[net]), "Unrelated placement lead edit")
+        if change.get("add") or change.get("vias"):
+            starts = {(new, layer) for _, new, layer in pads[net]}
+            targets = set()
+            for item in chain(board.GetPads(), tracks.values()):
+                uid = item.m_Uuid.AsString()
+                if item.GetNetname() != net or uid in moved or uid in edits or counts[uid] != 1:
+                    continue
+                ends = ((item.GetStart(), item.GetEnd()) if item.GetClass() in ("PCB_TRACK", "PCB_ARC")
+                        else (item.GetPosition(),))
+                targets.update((tuple(p), layer) for layer in stack if item.IsOnLayer(layer)
+                               for p in ends)
+            # V1 also permits a gap between existing anchors of its one selected net.
+            # Walk moved pads first so the stationary end cannot consume their path.
+            _placement_additions(change, starts if v2 else chain(starts, targets), targets)
+
+    for change in changes:
+        _apply_net(board, change, limits)
+    for fp, position, angle in poses:
+        fp.SetOrientationDegrees(angle)
+        fp.SetPosition(position)
+
+
 def apply(board, plan, limits):
     """Modify an isolated in-memory board. Caller discards it on any failure."""
+    version = plan.get("version", 1)
+    require(type(version) is int and version in (1, 2), "Unknown plan version")
+    moves = plan.get("moves", {})
+    require(isinstance(moves, dict), "Invalid placement moves")
+    if version == 1:
+        require("changes" not in plan, "Multi-net changes require version 2")
+        if moves:
+            return _apply_placement(board, moves, [plan], limits, v2=False)
+        return _apply_net(board, plan, limits)
+    require(not {"edits", "add", "vias"}.intersection(plan), "Ambiguous v2 copper")
+    changes = plan.get("changes")
+    require(isinstance(changes, list) and changes and all(
+        isinstance(c, dict) and isinstance(c.get("net"), str)
+        and not c.keys() - {"net", "edits", "add", "vias"} for c in changes), "Invalid v2 changes")
+    names = [c["net"] for c in changes]
+    require(len(set(names)) == len(names) and names[0] == plan["net"], "Invalid primary or repeated net")
+    require("nets" not in limits or names[0] in limits["nets"], "Net outside selection")
+    require(not set(names).intersection(limits.get("protected_nets", [])), "Protected net")
+    if moves:
+        require(len(moves) == 1, "Only one footprint may move in a local repair")
+        return _apply_placement(board, moves, changes, limits, v2=True)
+    require(limits.get("strategy") == "reroute", "Rerouting requires explicit strategy")
+    require(set(names[1:]) <= set(limits.get("reroute_nets", [])), "Unauthorized blocker net")
+    from rerouting import check_scope
+    check_scope(board, plan, limits)
+    allowed = dict(limits, nets=names)
+    for change in changes:
+        _apply_net(board, change, allowed)
+
+
+def _apply_net(board, plan, limits):
     net = plan["net"]
     require(isinstance(net, str) and net and net not in limits.get("protected_nets", []), "Protected or empty net")
     require("nets" not in limits or net in limits["nets"], "Net outside selection")
@@ -161,14 +327,6 @@ def apply(board, plan, limits):
         t.SetWidth(_size(spec["diameter"]))
         t.SetDrill(_size(spec["drill"]))
         insert(t)
-    for ref, (x, y, angle) in plan.get("moves", {}).items():
-        require(ref in limits.get("movable", []), "Unauthorized placement")
-        fp = board.FindFootprintByReference(ref)
-        require(fp and not fp.IsLocked() and not fp.GetParentGroup(), "Protected footprint")
-        require(math.isfinite(angle), "Invalid orientation")
-        require(not any(p.GetNetname() in limits.get("protected_nets", []) for p in fp.Pads()), "Protected pad")
-        fp.SetOrientationDegrees(angle)
-        fp.SetPosition(_point((x, y)))
 
 
 def stage(path, plan, limits):

@@ -13,7 +13,8 @@ from itertools import islice
 ROOT = Path(__file__).resolve().parent
 OPERATIONS = ("inspect_board", "audit_board", "diagnose_net", "plan_repair", "generate_candidates",
               "optimize_board", "compare_candidates", "validate_candidate", "apply_candidate",
-              "rollback_candidate", "run_benchmark", "doctor")
+              "rollback_candidate", "run_benchmark", "doctor", "analyze_blockers",
+              "plan_reroute", "analyze_electrical_constraints", "profile_optimization")
 
 
 def pilot_python():
@@ -52,6 +53,10 @@ def inspect_project(op, path, limits):
                       nets=b.GetNetCount(), tracks=len(b.GetTracks()), zones=len(b.Zones()))
         if op == "inspect_board":
             return result
+        if op == "analyze_electrical_constraints":
+            from electrical import analyze
+            result["electrical"] = analyze(b, limits)
+            return result
         data = check(base)
         result["metrics"] = metrics(base,data)
         result["findings"] = Counter(f"{f['severity']}/{f['type']}" for f in data["violations"])
@@ -62,6 +67,15 @@ def inspect_project(op, path, limits):
             if "nets" not in limits or net in limits["nets"]:
                 opens.append(dict(net=net,endpoints=f["items"]))
         result["opens_by_net"] = Counter(i["net"] or "(unresolved)" for i in opens)
+        if op == "analyze_blockers":
+            import routing, rerouting
+            result["routing"] = routing.analyze(b, data, limits)
+            result["blockers"] = rerouting.analyze(b, data, limits)
+        if op == "plan_reroute":
+            from rerouting import propose
+            require(limits["strategy"] == "reroute", "Choose strategy reroute for local replacements")
+            plans = islice(propose(b, data, limits), limits["max_candidates"])
+            result.update(proposals=[dict(p, source_hash=source_hash) for p in plans], validated=False)
         if op == "diagnose_net":
             require(limits.get("nets"),"Select exact nets to diagnose")
             result["opens"] = opens
@@ -76,14 +90,28 @@ def execute(op, source=None, constraints=None, plans=None, out=None, confirm=Fal
     if op == "doctor":
         return doctor()
     if op == "run_benchmark":
+        if (constraints or {}).get("mode") == "blocked":
+            from benchmarks.blocked import run
+            if set(constraints) != {"mode"}:
+                raise ValueError("Blocked suite uses fixed fixture constraints")
+            return run()
         from benchmarks import run
         return run(constraints or {})
     from core import require
     from optimization import optimize,settings
     require(source, "Specify a board path")
     path = Path(source).resolve(strict=True)
-    limits = settings(constraints or {})
-    if op in ("inspect_board","audit_board","diagnose_net","plan_repair","generate_candidates"):
+    limits = settings({} if constraints is None else constraints)
+    if op in ("profile_optimization","optimize_board"):
+        from contextlib import nullcontext
+        from geometry import copper_search
+        if op == "profile_optimization":
+            require(not out and plans is None, "Profiling uses generated candidates without export")
+        # A placement change invalidates pad and drawing obstacles on every layer.
+        with nullcontext() if limits["movable"] else copper_search():
+            return optimize(path, limits, out)
+    if op in ("inspect_board","audit_board","diagnose_net","plan_repair","generate_candidates",
+              "analyze_blockers","plan_reroute","analyze_electrical_constraints"):
         return inspect_project(op,path,limits)
     if op in ("validate_candidate","compare_candidates","apply_candidate"):
         require(isinstance(plans,list) and plans and all(p.get("source_hash") for p in plans),
@@ -100,14 +128,16 @@ def execute(op, source=None, constraints=None, plans=None, out=None, confirm=Fal
             request["rollback"] = receipt
         else:
             from optimization import review_hash
+            require(plans[0].get("version",1) == 1 and "changes" not in plans[0],
+                    "Multi-net plans are offline only")
             require(plans[0].get("review_hash") == review_hash(plans[0], limits),
                     "Validate and review the exact candidate with the same constraints first")
             request["plan"] = plans[0]
         proc = subprocess.run([pilot_python(),"-B",str(ROOT/"live.py")],input=json.dumps(request).encode(),capture_output=True)
         require(proc.returncode==0,proc.stderr.decode(errors="replace")[-1400:])
         return json.loads(proc.stdout)
-    require(op in ("validate_candidate","compare_candidates","optimize_board"), "Unknown operation")
-    return optimize(path,limits,out,None if op=="optimize_board" else plans)
+    require(op in ("validate_candidate","compare_candidates"), "Unknown operation")
+    return optimize(path,limits,out,plans)
 
 
 def main():

@@ -15,6 +15,7 @@ from uuid import UUID
 import pcbnew as k
 
 import core
+import electrical
 
 
 _SECTIONS = ("unconnected_items", "violations", "schematic_parity")
@@ -104,16 +105,14 @@ def check(path: Path) -> dict:
 
 
 def _measure(board, report):
-    tracks = vias = length = 0
-    for item in board.GetTracks():
-        if item.GetClass() == "PCB_VIA":
-            vias += 1
-        else:
-            tracks += 1
-            length += round(item.GetLength())
+    copper = electrical.measure(board)
+    totals = copper.values()
+    tracks = sum(row["tracks"] for row in totals)
+    vias = sum(row["vias"] for row in totals)
+    length = sum(row["length_nm"] for row in totals)
     return dict(opens=len(report["unconnected_items"]), violations=len(report["violations"]),
                 parity=len(report["schematic_parity"]), tracks=tracks, vias=vias,
-                length_mm=length / _NM), length
+                length_mm=length / _NM), length, copper
 
 
 def metrics(path: Path, report: dict) -> dict:
@@ -201,12 +200,20 @@ def _canonical(board, path, original):
     return Counter(blocks)
 
 
+def _sidecars(path):
+    """Compare every non-board fingerprint input, even on renamed test copies."""
+    path = path.resolve(strict=True)
+    roots = {path.with_suffix(ext) for ext in (".kicad_pro", ".kicad_dru", ".kicad_sch")}
+    return {("root", file.suffix) if file in roots else ("member", rel.as_posix()): file
+            for file, rel in core._members(path) if file != path}
+
+
 def _geometry(before_path, after_path, old, new, plan, limits):
-    for suffix in (".kicad_pro", ".kicad_dru", ".kicad_sch"):
-        a, b = before_path.with_suffix(suffix), after_path.with_suffix(suffix)
-        if a.exists() or b.exists():
-            _require(a.is_file() and b.is_file() and a.read_bytes() == b.read_bytes(),
-                     f"Changed project rules or schematic {suffix}")
+    left, right = _sidecars(before_path), _sidecars(after_path)
+    _require(left.keys() == right.keys(), "Changed project rules, libraries or schematic hierarchy")
+    for key in left:
+        _require(left[key].read_bytes() == right[key].read_bytes(),
+                 f"Changed project rules, library or schematic {key[1]}")
 
     def pads(board):
         repeated = _repeated_pads(board)
@@ -219,14 +226,27 @@ def _geometry(before_path, after_path, old, new, plan, limits):
         _require(not repeated.intersection(ids), "Ambiguous copper UUID")
         ids.extend(_identity(p, repeated) for p in board.GetPads())
         _require(len(set(ids)) == len(ids), "Duplicate board identity")
+    changes = plan["changes"] if plan.get("version") == 2 else [plan]
+    affected = {change["net"] for change in changes}
+    if plan.get("version") == 2 and plan.get("moves") and len(affected) > 1:
+        _require(affected <= set(limits.get("nets", [])), "Move requires explicit net selection")
     for ref in plan.get("moves", {}):
         matches = [f for f in old.GetFootprints() if f.GetReference() == ref]
         _require(len(matches) == 1 and not any(p.IsLocked() for p in matches[0].Pads()),
                  f"Unknown, ambiguous or locked placement {ref}")
+        affected.update(p.GetNetname() for p in matches[0].Pads())
+    edits = {}
+    for change in changes:
+        for uid in change.get("edits", {}):
+            _require(uid not in edits, f"Repeated copper edit {uid}")
+            edits[uid] = change["net"]
     for t in old.GetTracks():
-        if _uuid(t) in plan.get("edits", {}):
-            _require(not t.IsLocked() and not t.GetParentGroup() and t.GetNetname() == plan["net"],
-                     f"Locked, grouped or out-of-scope copper {_uuid(t)}")
+        uid = _uuid(t)
+        if uid in edits:
+            owner = edits.pop(uid)
+            _require(not t.IsLocked() and not t.GetParentGroup() and t.GetNetname() == owner,
+                     f"Locked, grouped or out-of-scope copper {uid}")
+    _require(not edits, "Unknown copper edit")
     # Replay only the authorized plan on a private copy. Compare all serialized
     # objects, including setup, locks, zones, pad geometry, drawings and layer stack.
     expected = core.load(before_path)
@@ -236,6 +256,26 @@ def _geometry(before_path, after_path, old, new, plan, limits):
         _require(_canonical(expected, Path(folder) / "expected.kicad_pcb", original)
                  == _canonical(new, Path(folder) / "actual.kicad_pcb", original),
                  "Geometry, locks or board rules differ from authorized plan")
+    return affected
+
+
+def _primary_metric(board, report, copper, net, objective):
+    """A blocker may be displaced only to improve the authorized primary net."""
+    if objective in ("length", "vias", "tracks"):
+        key = "length_nm" if objective == "length" else objective
+        return copper.get(net, {}).get(key, 0)
+    if objective == "opens":
+        return sum(count for (_, name), count in _findings(
+            board, report, "unconnected_items").items() if name == net)
+    ids = {_uuid(t) for t in board.AllConnectedItems() if t.GetNetname() == net}
+    ids.difference_update(_repeated_pads(board))
+    return sum(any(i["uuid"] in ids for i in v["items"]) for v in report["violations"])
+
+
+def _primary_geometry(board, net):
+    return Counter((t.GetClass(), t.GetLayer(), tuple(sorted((tuple(t.GetStart()),tuple(t.GetEnd())))),
+                    t.GetWidth(t.TopLayer()) if t.GetClass() == "PCB_VIA" else t.GetWidth())
+                   for t in board.GetTracks() if t.GetNetname() == net)
 
 
 def validate(before_path: Path, after_path: Path, before: dict, after: dict,
@@ -247,9 +287,11 @@ def validate(before_path: Path, after_path: Path, before: dict, after: dict,
         before_path, after_path = Path(before_path), Path(after_path)
         _verify_binding(before, before_path)
         _verify_binding(after, after_path)
+        if "source_hash" in plan:
+            _require(plan["source_hash"] == core.fingerprint(before_path), "Stale project in plan")
         old, new = core.load(before_path), core.load(after_path)
-        a, old_nm = _measure(old, before)
-        b, new_nm = _measure(new, after)
+        a, old_nm, baseline = _measure(old, before)
+        b, new_nm, current = _measure(new, after)
         result.update(before=a, after=b)
         objective = plan["objective"]
         _require(objective in ("opens", "tracks", "length", "vias", "violations"), "Unknown objective")
@@ -257,6 +299,12 @@ def validate(before_path: Path, after_path: Path, before: dict, after: dict,
         improvement = old_nm - new_nm if objective == "length" else a[objective] - b[objective]
         if improvement <= 0:
             reasons.append(f"No improvement in {objective}")
+        if plan.get("version") == 2 and not plan.get("moves"):
+            primary = plan["net"]
+            if (_primary_geometry(old, primary) == _primary_geometry(new, primary)
+                    or _primary_metric(old, before, baseline, primary, objective)
+                    <= _primary_metric(new, after, current, primary, objective)):
+                reasons.append("Primary net must change and independently improve")
         for field in ("ignored_checks", "included_severities", "coordinate_units", "kicad_version"):
             if before.get(field) != after.get(field):
                 reasons.append(f"Changed DRC settings {field}")
@@ -275,10 +323,14 @@ def validate(before_path: Path, after_path: Path, before: dict, after: dict,
             _require(type(cap) is int and cap >= 0, "Invalid via budget")
             if b["vias"] - a["vias"] > cap:
                 reasons.append("Exceeded added via budget")
-        _geometry(before_path, after_path, old, new, plan, constraints)
+        affected = _geometry(before_path, after_path, old, new, plan, constraints)
+        reasons.extend(electrical.violations(new, constraints, affected, baseline, current))
         if not _preserved(_components(old), _components(new)):
             reasons.append("Previously connected items disconnected")
-    except (ValueError, KeyError, TypeError, AttributeError, OSError, RuntimeError, OverflowError) as exc:
+        _verify_binding(before, before_path)
+        _verify_binding(after, after_path)
+    except (ValueError, KeyError, TypeError, AttributeError, OSError, RuntimeError, OverflowError,
+            IndexError) as exc:
         reasons.append(f"Validation failed ({exc})")
     result["accepted"] = not reasons
     return result

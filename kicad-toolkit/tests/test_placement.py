@@ -8,6 +8,7 @@ import pcbnew as k
 
 import core
 import placement
+import validation
 
 
 def _uid(item):
@@ -152,7 +153,7 @@ class PlacementTests(unittest.TestCase):
 
     def connected(self, board):
         self.assertTrue(board.BuildConnectivity())
-        a = next(iter(board.FindFootprintByReference("J1").Pads()))
+        a = next(p for p in board.FindFootprintByReference("J1").Pads() if _uid(p) == _uid(self.a))
         return _uid(self.b) in {_uid(i) for i in board.GetConnectivity().GetConnectedItems(a)}
 
     def verify_candidate(self, objective):
@@ -191,3 +192,101 @@ class PlacementTests(unittest.TestCase):
         self.assertEqual(original.GetLength() - shorter.GetLength(), 9_000_000)
         self.assertEqual(original.GetWidth(), shorter.GetWidth())
         self.assertEqual(tuple(original.GetStart()), tuple(shorter.GetStart()))
+
+    def second_terminal(self):
+        extra = k.NETINFO_ITEM(self.board, "/extra")
+        self.board.Add(extra)
+        pad = self.pad(self.fp, 3_000_001, 6_000_000, extra)
+        anchor = self.part("J5", 15_000_001, 6_000_000, extra)
+        self.limits["nets"].insert(0, extra.GetNetname())
+        return pad, anchor
+
+    def test_paired_move_uses_both_leads_or_neither(self):
+        aux, anchor = self.second_terminal()
+        track = self.trace(anchor, aux)
+        before = core.geometry_hash(self.board)
+        plan, = self.plans()
+        self.assertEqual(plan, self.plans(strategy="classic")[0])
+        self.assertEqual(json.loads(json.dumps(plan)), plan)
+        self.assertEqual(plan["net"], self.net.GetNetname())
+        primary, secondary = plan["changes"]
+        self.assertEqual(primary["net"], plan["net"])
+        self.assertEqual(secondary["net"], aux.GetNetname())
+        self.assertIn(_uid(track), secondary["edits"])
+        self.assertEqual(before, core.geometry_hash(self.board))
+        for options in (dict(nets=[self.net.GetNetname()]), dict(nets=["/extra"]),
+                        dict(protected_nets=["/extra"]), dict(layers=[k.F_Cu]),
+                        dict(max_seconds=1e-12), dict(per_net={plan["net"]: {"max_added_length_mm": 1}})):
+            with self.subTest(options=options):
+                self.assertFalse(self.plans(**options))
+        self.assertFalse(list(placement.propose(self.board, self.report, dict(movable=["J1"]))))
+        track.SetLocked(True)
+        self.assertFalse(self.plans())
+        track.SetLocked(False)
+        core.apply(self.board, plan, self.limits)
+        self.assertTrue(self.connected(self.board))
+        self.assertIn(_uid(anchor), {_uid(i) for i in self.board.GetConnectivity().GetConnectedItems(aux)})
+
+    def test_pair_closes_both_airwires_with_scoped_via(self):
+        aux, anchor = self.second_terminal()
+        self.report["unconnected_items"].append({"items": [{"uuid": _uid(aux)}, {"uuid": _uid(anchor)}]})
+        self.b.GetParentFootprint().SetLayer(k.F_Cu)
+        layers = k.LSET()
+        layers.AddLayer(k.F_Cu)
+        self.b.SetLayerSet(layers)
+        self.assertFalse(self.plans(max_added_vias=1))
+        self.limits["layers"].append(k.F_Cu)
+        self.assertFalse(self.plans())
+        self.limits["max_added_vias"] = 1
+        self.assertFalse(self.plans(per_net={self.net.GetNetname(): {"max_added_vias": 0}}))
+        self.assertFalse(self.plans(max_added_length_mm=1))
+        plan, = self.plans()
+        self.assertEqual(sum(len(c["vias"]) for c in plan["changes"]), 1)
+        core.apply(self.board, plan, self.limits)
+        self.assertTrue(self.connected(self.board))
+        self.assertIn(_uid(anchor), {_uid(i) for i in self.board.GetConnectivity().GetConnectedItems(aux)})
+
+    def test_paired_search_limits_and_tapped_trace(self):
+        aux, anchor = self.second_terminal()
+        track = self.trace(aux, anchor)
+        first, = self.plans(max_expansions=1, max_candidates=5, repair_radius_mm=1)
+        self.assertEqual(first["moves"]["J1"], [4_000_001, 3_500_000, 90])
+        group = k.PCB_GROUP(self.board)
+        self.board.Add(group)
+        group.AddItem(track)
+        self.assertFalse(self.plans())
+        group.RemoveItem(track)
+        self.part("J6", 9_000_001, 6_000_000, aux.GetNet())
+        self.assertFalse(self.plans())
+
+    def test_validated_two_net_rotation_and_translation(self):
+        aux, anchor = self.second_terminal()
+        tracks = [self.trace(anchor, aux), self.trace(self.a, self.b)]
+        with TemporaryDirectory() as folder:
+            source = Path(folder) / "scratch.kicad_pcb"
+            self.assertTrue(k.SaveBoard(str(source), self.board, True))
+            source.with_suffix(".kicad_pro").write_text("{}")
+            # All footprints are board-only, so the matching schematic is empty.
+            source.with_suffix(".kicad_sch").write_text(
+                '(kicad_sch (version 20250114) (generator "eeschema") (paper "A4") (lib_symbols))')
+            original = core.fingerprint(source)
+            before = validation.check(source)
+            limits = dict(self.limits, objective="length", strategy="dense")
+            plan, = placement.propose(core.load(source), before, limits)
+            self.assertEqual(plan["version"], 2)
+            self.assertEqual(list(plan["moves"]), ["J1"])
+            x, y, angle = plan["moves"]["J1"]
+            self.assertNotEqual((x, y), tuple(self.fp.GetPosition()))
+            self.assertNotEqual(angle, self.fp.GetOrientationDegrees())
+            self.assertLessEqual((x-self.fp.GetPosition().x)**2 + (y-self.fp.GetPosition().y)**2,
+                                 5_000_000**2)
+            self.assertEqual([c["net"] for c in plan["changes"]], limits["nets"])
+            self.assertEqual([list(c["edits"]) for c in plan["changes"]], [[_uid(t)] for t in tracks])
+            trial = core.copy_project(source, Path(folder) / "trial")
+            core.stage(trial, plan, limits)
+            verdict = validation.validate(source, trial, before, validation.check(trial), plan, limits)
+            self.assertTrue(verdict["accepted"], verdict)
+            self.assertLess(verdict["after"]["length_mm"], verdict["before"]["length_mm"])
+            for key in ("opens", "violations", "parity", "vias"):
+                self.assertEqual(verdict["after"][key], 0)
+            self.assertEqual(core.fingerprint(source), original)

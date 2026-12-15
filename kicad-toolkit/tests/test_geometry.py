@@ -31,6 +31,27 @@ def via(g, at, net="A"):
 
 
 class GeometryTests(unittest.TestCase):
+    def test_scoped_track_update_reuses_only_unchanged_trees(self):
+        from geometry import copper_search, routing_snapshot
+        with copper_search():
+            initial = routing_snapshot(self.board)
+            track = k.PCB_TRACK(self.board)
+            track.SetLayer(F)
+            track.SetNet(self.net)
+            track.SetStart(vec(5, 5))
+            track.SetEnd(vec(10, 5))
+            track.SetWidth(200000)
+            self.board.Add(track)
+            updated = routing_snapshot(self.board)
+            self.assertIsNot(initial._index[F], updated._index[F])
+            self.assertIs(initial._index[B], updated._index[B])
+            self.assertFalse(initial.copper_at("A", F, xy(7, 5)))
+            self.assertTrue(updated.copper_at("A", F, xy(7, 5)))
+            self.board.Delete(track)
+            cleared = routing_snapshot(self.board)
+            self.assertFalse(cleared.copper_at("A", F, xy(7, 5)))
+        self.assertIsNot(cleared._index[B], routing_snapshot(self.board)._index[B])
+
     def setUp(self):
         self.board = k.BOARD()
         self.board.SetCopperLayerCount(4)

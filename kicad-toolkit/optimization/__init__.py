@@ -1,42 +1,18 @@
-"""Generate and evaluate independent alternatives against an immutable baseline."""
+"""Deterministic bounded search over disposable, validated project snapshots."""
 from collections import defaultdict
-from itertools import islice
-import math
+from contextvars import ContextVar
+from concurrent.futures import ThreadPoolExecutor
+from itertools import chain, islice
 from pathlib import Path
 import tempfile
 import time
 
-from core import copy_project, digest, fingerprint, geometry_hash, load, require, stage
+from core import copy_project, digest, fingerprint, geometry_hash, load, require
+from optimization.settings import settings
+from .evaluation import Search, Snapshot
 
 
-def settings(options):
-    require(isinstance(options, dict), "Constraints must be an object")
-    unknown = options.keys() - {"nets","protected_nets","movable","layers","objective",
-                                "max_candidates","max_rounds","max_added_length_mm","max_added_vias"}
-    require(not unknown, f"Unknown constraints {sorted(unknown)}")
-    limits = {"max_candidates": 3, "max_added_length_mm": 25, "max_added_vias": 2,
-              "protected_nets": [], "movable": [], **options}
-    require(type(limits["max_candidates"]) is int and 1 <= limits["max_candidates"] <= 100,
-            "Choose 1 to 100 candidates")
-    rounds = limits.get("max_rounds", 1)
-    require(type(rounds) is int and 1 <= rounds <= 32, "Choose 1 to 32 rounds")
-    require(limits.get("objective") in (None,"opens","violations","vias","length","tracks"),
-            "Unknown objective")
-    length = limits["max_added_length_mm"]
-    require(type(length) in (float,int) and math.isfinite(length) and length >= 0,
-            "Expected a nonnegative length budget")
-    require(type(limits["max_added_vias"]) is int and limits["max_added_vias"] >= 0,
-            "Expected a nonnegative via count")
-    if "layers" in limits:
-        require(isinstance(limits["layers"],list) and limits["layers"]
-                and all(type(n) is int for n in limits["layers"]), "Expected copper layer IDs")
-    for key in ("nets", "protected_nets", "movable"):
-        if key in limits:
-            require(isinstance(limits[key],list) and all(isinstance(n,str) and n.strip() for n in limits[key]),
-                    f"Expected a list of exact names for {key}")
-    require("nets" not in limits or limits["nets"], "Empty net selection")
-    require(not set(limits.get("nets", [])) & set(limits["protected_nets"]), "Protected net requested")
-    return limits
+_route_log = ContextVar("route_log", default=None)
 
 
 def usable(net, limits):
@@ -93,136 +69,219 @@ def cleanup(board, report, limits):
 
 def proposals(board, report, constraints):
     limits = settings(constraints)
-    objective = limits.get("objective")
-    require(objective in (None,"opens","violations","vias","length","tracks"), "Unknown objective")
-    if limits.get("movable"):
+    deadline = time.perf_counter() + limits["max_seconds"] if limits["max_seconds"] else None
+
+    def run(planner, **kwargs):
+        # A later generator may start after other plans have already had DRC.
+        current = limits
+        if deadline is not None:
+            left = deadline - time.perf_counter()
+            if left <= 0:
+                return
+            current = dict(limits, max_seconds=left)
+        yield from planner(board, report, current, **kwargs)
+
+    placement = ()
+    if limits["movable"]:
         from placement import propose
-        yield from propose(board,report,limits)
+        placement = run(propose)
+    objective = limits.get("objective")
     if report["unconnected_items"] and objective in (None, "opens"):
         from routing import propose
-        yield from propose(board,report,limits)
+        logs = _route_log.get()
+        stats = {}
+        if logs is not None:
+            logs.append(stats)
+        direct = chain(placement, run(propose, stats=stats))
+    else:
+        direct = chain(placement, run(cleanup))
+    if limits["strategy"] != "reroute" or objective in ("vias", "violations"):
+        yield from direct
         return
-    yield from cleanup(board,report,limits)
+
+    # Reserve one slot even when the ordinary planner can fill the whole cap.
+    # With a single slot prefer the explicitly requested reroute if available.
+    from rerouting import propose as reroute
+    cap = limits["max_candidates"]
+    first = islice(direct, cap - 1)
+    yield from islice(chain(first, run(reroute), direct), cap)
 
 
 def score(m):
-    return (m["opens"],m["violations"],m["vias"],m["length_mm"],m["tracks"])
+    return (m["opens"], m["violations"], m["vias"], m["length_mm"], m["tracks"])
 
 
 def review_hash(plan, limits):
     return digest([dict((k,v) for k,v in plan.items() if k != "review_hash"), settings(limits)])
 
 
-def optimize(source, constraints, out=None, plans=None):
-    """Replan after each accepted change. Never apply a stale batch to a board."""
-    limits = settings(constraints)
-    rounds = limits.get("max_rounds", 1)
-    if rounds == 1 or plans is not None:
-        return _round(source, limits, out, plans)
-    start = time.perf_counter()
-    source = Path(source).resolve(strict=True)
-    expected = fingerprint(source)
-    if out:
-        out = Path(out).resolve()
-        require(not out.exists() and not out.is_relative_to(source.parent),
-                "Output must be a new directory outside the source project")
-    with tempfile.TemporaryDirectory(prefix="ki-rounds-") as root:
-        current = source
-        steps = []
-        remaining = dict(limits)
-        cached = {"hash":expected}
-        for i in range(rounds):
-            step = _round(current, remaining, Path(root)/str(i), None, cached)
-            if not steps:
-                before = step["before"]
-            steps.append(step)
-            if step["status"] != "accepted":
-                break
-            current = Path(step.pop("candidate"))
-            after = step["after"]
-            for key, metric in (("max_added_length_mm","length_mm"),("max_added_vias","vias")):
-                remaining[key] = max(0, limits[key] - max(0, after[metric] - before[metric]))
-            remaining["objective"] = step["plan"]["objective"]
-            if remaining["objective"] == "opens" and not after["opens"]:
-                break
-        require(fingerprint(source) == expected, "Source changed during search")
-        if current == source:
-            return steps[0]
-        require(fingerprint(current) == cached["hash"], "Validated intermediate project changed")
-        result = dict(status="accepted", before=before, after=steps[-1]["after"],
-                      source_hash=expected, geometry_hash=steps[-1]["geometry_hash"],
-                      rounds=steps, plan=None, seconds=round(time.perf_counter()-start,3))
-        if out:
-            exported = copy_project(current,out)
-            require(fingerprint(exported) == cached["hash"], "Export verification failed")
-            result["candidate"] = str(exported)
-        return result
+def _remaining(limits, initial, parent, board):
+    if parent is initial:
+        return limits
+    remaining = dict(limits, objective=parent.history[-1]["plan"]["objective"])
+    for key, field, scale in (("max_added_length_mm", "length_mm", 1_000_000),
+                              ("max_added_vias", "vias", 1)):
+        used = round(parent.metrics[field] * scale) - round(initial.metrics[field] * scale)
+        left = max(0, round(limits[key] * scale) - max(0, used))
+        remaining[key] = left / scale if scale != 1 else left
+    if limits.get("per_net"):
+        from electrical import measure, remaining_per_net
+        remaining["per_net"] = remaining_per_net(limits, initial.copper, measure(board))
+    return remaining
 
 
-def _round(source, constraints, out, plans, cached=None):
-    """One bounded search round. Only the winning validated copy may be exported."""
-    from validation import check, metrics, validate
+def _rank(state):
+    # Stable ties retain the original parent and trial order, never worker order.
+    objective = state.history[0]["plan"]["objective"]
+    field = "length_mm" if objective == "length" else objective
+    return (state.metrics[field], score(state.metrics))
+
+
+def _round(search, initial, parent, plans, slots):
+    """Expand one beam member. Keep path metadata out of the public history."""
     start = time.perf_counter()
-    source = Path(source).resolve(strict=True)
-    limits = settings(constraints)
-    expected = fingerprint(source)
-    if out:
-        out = Path(out).resolve()
-        require(not out.exists() and not out.is_relative_to(source.parent),
-                "Output must be a new directory outside the source project")
-    with tempfile.TemporaryDirectory(prefix="ki-repair-") as root:
-        base = copy_project(source, Path(root)/"base")
-        require(fingerprint(base) == expected, "Source changed while copying")
-        require(cached is None or cached["hash"] == expected, "Validated intermediate project changed")
-        report = cached["report"] if cached and "report" in cached else check(base)
-        board = load(base)
-        before = metrics(base, report)
-        candidates = plans if plans is not None else proposals(board,report,limits)
-        trials, seen, best = [],set(),None
-        for plan in islice(candidates, limits["max_candidates"]):
-            identity = digest(plan)
-            if identity in seen:
-                continue
-            seen.add(identity)
-            index = len(trials)
-            trial = dict(index=index, net=plan["net"], objective=plan["objective"], accepted=False)
-            trials.append(trial)
-            if plan.get("source_hash",expected) != expected:
-                trial["reasons"] = ["Stale project"]
-                continue
-            target = copy_project(base,Path(root)/str(index))
-            try:
-                signature = stage(target,plan,limits)
-            except (ValueError, KeyError) as error:
-                trial["reasons"] = [str(error)]
-                continue
-            checked_hash = fingerprint(target)
-            after_report = check(target)
-            verdict = validate(base,target,report,after_report,plan,limits)
-            trial.update(accepted=verdict["accepted"], reasons=verdict["reasons"], after=verdict["after"])
-            if trial["accepted"]:
-                rank = score(trial["after"])
-                if best is None or rank < best[0]:
-                    best = (rank, target, trial, plan, signature, after_report, checked_hash)
-                    if cached is not None:
-                        break
-        require(fingerprint(source) == expected, "Source changed during search")
-        result = dict(status="rejected", source_hash=expected, trials=trials, plan=None,
-                      before=before, after=before, geometry_hash=geometry_hash(board))
-        if best:
-            _, target, trial, plan, signature, after_report, checked_hash = best
-            require(fingerprint(target) == checked_hash, "Validated project changed")
-            if cached is not None:
-                cached.update(hash=checked_hash, report=after_report)
-            result.update(status="accepted", after=trial["after"], selected=trial["index"],
-                          plan=dict(plan,source_hash=expected), geometry_hash=signature)
-            if cached is None:
-                result["plan"]["review_hash"] = review_hash(result["plan"], limits)
-            if out:
-                exported = copy_project(target,out)
-                require(fingerprint(exported) == checked_hash, "Export verification failed")
-                result["candidate"] = str(exported)
+    parent.verify()
+    board = load(parent.path)
+    limits = _remaining(search.limits, initial, parent, board)
+    if parent is not initial:
+        search.profile["cache_hits"] += 1  # Already checked when this snapshot won.
+        limits["max_candidates"] = slots
+    candidates = plans
+    if plans is None:
+        planner_limits = limits
+        if search.deadline is not None:
+            planner_limits = dict(limits, max_seconds=max(0, search.deadline - time.perf_counter()))
+        candidates = proposals(board, parent.report, planner_limits)
+    trials = []
+    step = dict(source_hash=parent.key, before=parent.metrics, trials=trials)
+    children = []
+    keep = limits["beam_width"] if search.multi else 1
+    rank = _rank if search.multi else lambda s: score(s.metrics)
+    for trial, plan, snapshot in search.evaluate(parent, limits, candidates, trials):
+        if any(s.key == snapshot.key for s in children):
+            search.discard(snapshot.path)
+            continue
+        selected = dict(plan, source_hash=parent.key)
+        if not search.multi and selected.get("version", 1) == 1:
+            selected["review_hash"] = review_hash(selected, limits)
         else:
-            result["reason"] = "No passing improvement" if trials else "No supported proposal within scope"
-        result["seconds"] = round(time.perf_counter()-start,3)
-        return result
+            selected.pop("review_hash", None)
+        win = dict(step, status="accepted", after=snapshot.metrics, selected=trial["index"],
+                   plan=selected, geometry_hash=snapshot.signature)
+        snapshot.history = parent.history + [win]
+        children.append(snapshot)
+        if search.greedy:
+            break
+        # Bound disk and report memory while processing a large candidate set.
+        children.sort(key=rank)
+        if len(children) > keep:
+            search.discard(children.pop().path)
+
+    parent.verify()
+    search.expired()
+    elapsed = round(time.perf_counter() - start, 3)
+    if children:
+        for child in children:
+            child.history[-1]["seconds"] = elapsed
+        return dict(candidate=children[0].path, children=children)
+    reason = "No passing improvement" if trials else "No supported proposal within scope"
+    if search.profile["timed_out"]:
+        reason = "Search time budget exhausted"
+    return dict(children=[], rejected=dict(step, status="rejected", reason=reason, plan=None,
+                                          after=parent.metrics, geometry_hash=parent.signature,
+                                          seconds=elapsed))
+
+
+def _search(search, initial, plans):
+    frontier = [initial]
+    best = None
+    for _ in range(search.rounds):
+        children = []
+        search.profile["rounds"] += 1
+        # max_candidates is a round-wide cap. Share it in beam order and
+        # offer unused slots from dead ends to the remaining parents.
+        available = search.limits["max_candidates"]
+        for index, parent in enumerate(frontier):
+            if search.expired() and parent is not initial:
+                break
+            parents_left = len(frontier) - index
+            slots = (available + parents_left - 1) // parents_left
+            previous = search.profile["generated"]
+            expansion = _round(search, initial, parent, plans, slots)
+            available -= search.profile["generated"] - previous
+            if expansion["children"]:
+                children.extend(expansion["children"])
+            elif parent is initial:
+                return expansion["rejected"], None
+            elif parent is best:
+                # Preserve the final unsuccessful attempt in the winning history.
+                best.history.append(expansion["rejected"])
+        if not children:
+            break
+        # Identical projects reached by different edit sequences share one slot.
+        unique = {}
+        for child in children:
+            unique.setdefault(child.key, child)
+        frontier = list(unique.values())
+        if search.multi:
+            frontier.sort(key=_rank)
+        frontier = frontier[:search.limits["beam_width"]]
+        for state in frontier:
+            state.verify()
+        if best is None or _rank(frontier[0]) < _rank(best):
+            best = frontier[0]
+        search.prune([*frontier, best])
+        if search.expired() or (best.history[0]["plan"]["objective"] == "opens"
+                                and not best.metrics["opens"]):
+            break
+    best.verify()
+    if not search.multi:
+        return best.history[0], best
+    return dict(status="accepted", source_hash=initial.key, before=initial.metrics,
+                after=best.metrics, geometry_hash=best.signature, rounds=best.history,
+                plan=None), best
+
+
+def optimize(source, constraints, out=None, plans=None):
+    """Compare explicit plans once, or replan independently on each beam member."""
+    start = time.perf_counter()
+    limits = settings(constraints)
+    source = Path(source).resolve(strict=True)
+    expected = fingerprint(source)
+    if out:
+        out = Path(out).resolve()
+        require(not out.exists() and not out.is_relative_to(source.parent),
+                "Output must be a new directory outside the source project")
+    with tempfile.TemporaryDirectory(prefix="ki-search-") as root, \
+            ThreadPoolExecutor(max_workers=limits["workers"]) as pool:
+        search = Search(Path(root), pool, limits, start, plans is not None)
+        base = copy_project(source, Path(root) / "base")
+        require(fingerprint(base) == expected, "Source changed while copying")
+        board = load(base)
+        initial = Snapshot(base, expected, geometry_hash(board))
+        if limits.get("per_net") and search.multi:
+            from electrical import measure
+            initial.copper = measure(board)
+        if search.expired():
+            result = dict(status="rejected", source_hash=expected, plan=None, trials=[],
+                          before={}, after={}, geometry_hash=initial.signature,
+                          reason="Search time budget exhausted before baseline check")
+            best = None
+        else:
+            search.baseline(initial)
+            route_log = []
+            token = _route_log.set(route_log)
+            try:
+                result, best = _search(search, initial, plans)
+            finally:
+                _route_log.reset(token)
+            search.profile["routing"] = [row for row in route_log if row]
+            search.profile["expansions"] = sum(row.get("expansions", 0) for row in route_log)
+        require(fingerprint(source) == expected, "Source changed during search")
+        if best and out:
+            exported = copy_project(best.path, out)
+            require(fingerprint(exported) == best.key, "Export verification failed")
+            result["candidate"] = str(exported)
+    result["seconds"] = round(time.perf_counter() - start, 3)
+    result["profile"] = search.summary()
+    return result
