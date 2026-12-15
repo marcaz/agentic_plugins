@@ -216,7 +216,8 @@ def _round(source, constraints, out, plans, cached=None):
                 cached.update(hash=checked_hash, report=after_report)
             result.update(status="accepted", after=trial["after"], selected=trial["index"],
                           plan=dict(plan,source_hash=expected), geometry_hash=signature)
-            result["plan"]["review_hash"] = review_hash(result["plan"], limits)
+            if cached is None:
+                result["plan"]["review_hash"] = review_hash(result["plan"], limits)
             if out:
                 exported = copy_project(target,out)
                 require(fingerprint(exported) == checked_hash, "Export verification failed")

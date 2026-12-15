@@ -73,7 +73,7 @@ claude plugin install teamwork@agentic-plugins
 
 ## Quick Usage
 
-For an existing routed board on Windows, start with the [KiCad repair workflow](kicad-layout/REPAIR.md).
+For an existing routed board on Windows, start with the [KiCad repair toolkit](kicad-toolkit/README.md).
 The [Pilot assessment](kicad-pilot/AUDIT.md) covers the bundled MCP tools and upstream compatibility.
 
 Start a full multi-agent Teamwork run (includes Phase 0 requirements interview):

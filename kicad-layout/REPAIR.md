@@ -1,5 +1,7 @@
 # Repairing routed boards on Windows
 
+For automatic repairs, reviewed live application and the shared Claude and Codex interface, use the [KiCad repair toolkit](../kicad-toolkit/README.md). The commands below document the older standalone workflow.
+
 Run these commands from the repository root in PowerShell. Claude and Codex can use the same commands and JSON. The read-only audit sees live IPC state. File-based evaluation sees the **saved** project, so resolve any unsaved edits before comparing the two.
 
 ## Inspect

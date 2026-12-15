@@ -52,6 +52,7 @@ class Workflow(unittest.TestCase):
         self.assertEqual(result["after"]["tracks"],1)
         self.assertEqual([s["status"] for s in result["rounds"]],["accepted","accepted","rejected"])
         self.assertEqual(self.check.call_count,3)
+        self.assertTrue(all("review_hash" not in s["plan"] for s in result["rounds"] if s["plan"]))
         self.assertEqual(core.fingerprint(self.path),self.original)
         self.assertEqual((self.out/"sub"/self.child.name).read_text(),"test")
         self.assertEqual(core.geometry_hash(core.load(result["candidate"])),result["geometry_hash"])

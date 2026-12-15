@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "kicad-toolkit": {
+      "command": "E:/VTProjects/agentic_plugins/kicad-pilot/.venv/Scripts/python.exe",
+      "args": ["-B", "E:/VTProjects/agentic_plugins/kicad-toolkit/adapters/mcp_server.py"],
+      "env": {
+        "KICAD_PYTHON": "C:/Program Files/KiCad/10.0/bin/python.exe"
+      }
+    }
+  }
+}
