@@ -15,11 +15,15 @@ from adapters.config import render
 
 ROOT = Path(__file__).resolve().parents[1]
 ADAPTERS = ROOT / "adapters"
+NET = "/caf\u00e9[1]"
+ANALYSIS_TOOLS = {
+    "analyze_blockers", "plan_reroute", "analyze_electrical_constraints", "profile_optimization",
+}
 TOOLS = {
     "inspect_board", "audit_board", "diagnose_net", "plan_repair", "generate_candidates",
     "optimize_board", "compare_candidates", "validate_candidate", "apply_candidate",
     "rollback_candidate", "run_benchmark", "doctor",
-}
+} | ANALYSIS_TOOLS
 
 
 def _wire(result):
@@ -71,12 +75,20 @@ class StdioExamples(unittest.IsolatedAsyncioTestCase):
                     for name in ("apply_candidate", "rollback_candidate"):
                         self.assertFalse(tools[name]["annotations"]["readOnlyHint"])
                         self.assertEqual(tools[name]["inputSchema"]["properties"]["confirm"]["type"], "boolean")
+                    for name in ANALYSIS_TOOLS:
+                        self.assertTrue(tools[name]["annotations"]["readOnlyHint"])
+                        schema = tools[name]["inputSchema"]
+                        self.assertEqual(set(schema["properties"]), {"source", "constraints"})
+                        self.assertEqual(schema["required"], ["source"])
+                    self.assertIn('"mode":"blocked"',
+                                  tools["run_benchmark"]["inputSchema"]["properties"]["constraints"]["description"])
                     doctor = await self.call(session, "doctor")
                     self.assertEqual(doctor["status"], "ok", doctor)
                     self.assertTrue(Path(doctor["python"]).samefile(python), doctor)
                     inspected = await self.call(session, "inspect_board", {"source": str(source)})
                     self.assertEqual(inspected["board"], source.name)
                     self.assertGreater(inspected["tracks"], 0)
+                    await self.check_analysis(session, source, inspected)
                     await self.check_live_guards(session, source)
                     if workflow:
                         await self.check_candidate_workflow(session, source, inspected, root)
@@ -86,6 +98,48 @@ class StdioExamples(unittest.IsolatedAsyncioTestCase):
     def project_files(directory):
         return {file.relative_to(directory): file.read_bytes()
                 for file in directory.rglob("*") if file.is_file()}
+
+    async def check_analysis(self, session, source, inspected):
+        request = {"source": str(source), "constraints": {
+            "nets": [NET], "objective": "tracks", "max_candidates": 1, "workers": 1,
+        }}
+        blockers = await self.call(session, "analyze_blockers", request)
+        self.assertEqual(blockers["source_hash"], inspected["source_hash"])
+        self.assertEqual(blockers["blockers"]["blockers"], [])
+        self.assertEqual(blockers["routing"]["max_expansions"], 100_000)
+
+        # Omitting strategy here exercises the MCP reroute default on both clients.
+        reroutes = await self.call(session, "plan_reroute", {
+            **request, "constraints": {**request["constraints"], "repair_radius_mm": 7},
+        })
+        self.assertFalse(reroutes["validated"])
+        self.assertEqual(len(reroutes["proposals"]), 1, reroutes)
+        plan, = reroutes["proposals"]
+        self.assertEqual(plan["source_hash"], inspected["source_hash"])
+        self.assertEqual(plan["version"], 2)
+        self.assertEqual([change["net"] for change in plan["changes"]], [NET])
+
+        budget = {"max_added_length_mm": 0, "max_added_vias": 0}
+        electrical = await self.call(session, "analyze_electrical_constraints", {
+            **request, "constraints": {**request["constraints"], "per_net": {NET: budget}},
+        })
+        report = electrical["electrical"]
+        self.assertEqual(report["per_net"][NET]["length_nm"], 12_000_000)
+        self.assertEqual(report["per_net"][NET]["limits"], budget)
+        self.assertEqual(report["unknown_nets"], [])
+
+        profiled = await self.call(session, "profile_optimization", request)
+        self.assertEqual(profiled["status"], "accepted", profiled)
+        self.assertEqual(profiled["source_hash"], inspected["source_hash"])
+        self.assertEqual(profiled["profile"]["workers"], 1)
+        self.assertGreaterEqual(profiled["profile"]["drc_runs"], 2)
+        self.assertGreater(profiled["profile"]["total_seconds"], 0)
+
+        # The CLI must dispatch blocked mode before rejecting unsupported overrides.
+        invalid = await self.call(session, "run_benchmark", {
+            "constraints": {"mode": "blocked", "repeats": 2},
+        }, failed=True)
+        self.assertIn("fixed fixture constraints", invalid["error"])
 
     async def check_live_guards(self, session, source):
         for name, argument in (
@@ -107,7 +161,7 @@ class StdioExamples(unittest.IsolatedAsyncioTestCase):
     async def check_candidate_workflow(self, session, source, inspected, root):
         request = {
             "source": str(source),
-            "constraints": {"objective": "tracks", "max_candidates": 3, "nets": ["/café[1]"]},
+            "constraints": {"objective": "tracks", "max_candidates": 3, "nets": [NET]},
         }
         audit = await self.call(session, "audit_board", request)
         for metric in ("opens", "parity", "violations"):
@@ -118,7 +172,7 @@ class StdioExamples(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(generated["validated"])
         self.assertEqual(planned["proposals"], generated["proposals"][:1])
         first = generated["proposals"][0]
-        self.assertEqual(first["net"], "/café[1]")
+        self.assertEqual(first["net"], NET)
         self.assertEqual(first["source_hash"], inspected["source_hash"])
 
         diagnostic = await self.call(session, "diagnose_net", {

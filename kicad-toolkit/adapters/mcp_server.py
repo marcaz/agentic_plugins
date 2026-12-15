@@ -22,15 +22,31 @@ FAILURE_STATUSES = {"error", "rejected", "failed", "unavailable"}
 
 JsonObject = dict[str, Any]
 Source = Annotated[str, Field(description="Absolute path to the saved .kicad_pcb.")]
-Constraints = Annotated[JsonObject, Field(description=(
+CONSTRAINTS_HELP = (
     "Trusted scope and budgets, separate from the plans. Use nets (exact names), "
     "protected_nets, movable (reference designators), layers (KiCad copper IDs), "
-    "max_added_length_mm, max_added_vias, max_candidates, objective or max_rounds."
+    "max_added_length_mm, max_added_vias, max_candidates, objective and max_rounds. "
+    "Choose strategy (classic, dense or reroute, default dense), reroute_nets (exact "
+    "additional net names), and repair_radius_mm (default 5). max_expansions sets the "
+    "total routing expansion budget (default 100000). The rerouting scan has its own cap. "
+    "For v2 placement, explicitly list all nonempty footprint pad nets in nets. "
+    "Use per_net to set max_added_length_mm, max_added_vias, or both for exact net names. "
+    "Each differential_pairs entry requires nets [p, n], width_mm, gap_mm, max_skew_mm "
+    "and max_via_delta. Search options include beam_width (default 1), max_seconds "
+    "(default 0 for unlimited), and workers (default 1)."
+)
+Constraints = Annotated[JsonObject, Field(description=CONSTRAINTS_HELP)]
+OptionalConstraints = Annotated[JsonObject | None, Field(description=CONSTRAINTS_HELP)]
+RerouteConstraints = Annotated[JsonObject | None, Field(description=(
+    "This operation defaults strategy to reroute and requires that value. " + CONSTRAINTS_HELP
 ))]
 Plans = Annotated[list[JsonObject], Field(description=(
-    "Candidate plans with source_hash, exact net and objective. Geometry in edits, "
-    "add, vias and moves uses integer nanometres. For a single candidate use a list "
-    "with one entry."
+    "Candidate plans with source_hash, exact net and objective. A v1 plan has optional "
+    "edits, add, vias and moves. An offline v2 plan has version=2 and changes entries "
+    "with net and optional edits, add and vias, one per exact net with the primary net first. "
+    "Moves remain at the top level and angles are absolute degrees. For v2 placement, "
+    "declare every nonempty pad net of the moved footprint in constraints.nets. Geometry uses "
+    "integer nanometres. For a single candidate use a list with one entry."
 ))]
 Output = Annotated[str, Field(description="New output directory outside the source project.")]
 Confirm = Annotated[StrictBool, Field(description=(
@@ -99,13 +115,13 @@ LIVE = ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=F
 
 
 @mcp.tool(annotations=READ_ONLY)
-def inspect_board(source: Source, constraints: Constraints | None = None) -> CallToolResult:
+def inspect_board(source: Source, constraints: OptionalConstraints = None) -> CallToolResult:
     """Read project and geometry fingerprints and board counts from a project copy."""
     return _invoke("inspect_board", source=source, constraints=constraints)
 
 
 @mcp.tool(annotations=READ_ONLY)
-def audit_board(source: Source, constraints: Constraints | None = None) -> CallToolResult:
+def audit_board(source: Source, constraints: OptionalConstraints = None) -> CallToolResult:
     """Run DRC with zone refill and schematic parity and summarize open connections."""
     return _invoke("audit_board", source=source, constraints=constraints)
 
@@ -117,20 +133,45 @@ def diagnose_net(source: Source, constraints: Constraints) -> CallToolResult:
 
 
 @mcp.tool(annotations=READ_ONLY)
-def plan_repair(source: Source, constraints: Constraints | None = None) -> CallToolResult:
+def plan_repair(source: Source, constraints: OptionalConstraints = None) -> CallToolResult:
     """Return one fingerprinted repair proposal for review."""
     return _invoke("plan_repair", source=source, constraints=constraints)
 
 
 @mcp.tool(annotations=READ_ONLY)
-def generate_candidates(source: Source, constraints: Constraints | None = None) -> CallToolResult:
+def generate_candidates(source: Source, constraints: OptionalConstraints = None) -> CallToolResult:
     """Generate fingerprinted proposals for review within the trusted scope and budgets."""
     return _invoke("generate_candidates", source=source, constraints=constraints)
 
 
+@mcp.tool(annotations=READ_ONLY)
+def analyze_blockers(source: Source, constraints: OptionalConstraints = None) -> CallToolResult:
+    """Report routing obstacles and reroute eligibility for the saved project."""
+    return _invoke("analyze_blockers", source=source, constraints=constraints)
+
+
+@mcp.tool(annotations=READ_ONLY)
+def plan_reroute(source: Source, constraints: RerouteConstraints = None) -> CallToolResult:
+    """Return unvalidated, fingerprinted v2 proposals for local copper replacements."""
+    limits = {"strategy": "reroute", **(constraints or {})}
+    return _invoke("plan_reroute", source=source, constraints=limits)
+
+
+@mcp.tool(annotations=READ_ONLY)
+def analyze_electrical_constraints(source: Source, constraints: OptionalConstraints = None) -> CallToolResult:
+    """Measure per-net copper, check specified differential pairs and flag return-path concerns."""
+    return _invoke("analyze_electrical_constraints", source=source, constraints=constraints)
+
+
+@mcp.tool(annotations=READ_ONLY)
+def profile_optimization(source: Source, constraints: OptionalConstraints = None) -> CallToolResult:
+    """Run offline optimization on disposable copies and report search counters and timings."""
+    return _invoke("profile_optimization", source=source, constraints=constraints)
+
+
 @mcp.tool(annotations=COPY_OUTPUT)
 def optimize_board(
-    source: Source, constraints: Constraints | None = None, out: Output | None = None
+    source: Source, constraints: OptionalConstraints = None, out: Output | None = None
 ) -> CallToolResult:
     """Evaluate repair proposals independently and optionally export the validated project copy."""
     return _invoke("optimize_board", source=source, constraints=constraints, out=out)
@@ -138,7 +179,7 @@ def optimize_board(
 
 @mcp.tool(annotations=COPY_OUTPUT)
 def compare_candidates(
-    source: Source, plans: Plans, constraints: Constraints | None = None, out: Output | None = None
+    source: Source, plans: Plans, constraints: OptionalConstraints = None, out: Output | None = None
 ) -> CallToolResult:
     """Validate supplied plans against the same snapshot and optionally export the winning copy."""
     return _invoke("compare_candidates", source=source, plans=plans, constraints=constraints, out=out)
@@ -146,7 +187,7 @@ def compare_candidates(
 
 @mcp.tool(annotations=COPY_OUTPUT)
 def validate_candidate(
-    source: Source, plans: Plans, constraints: Constraints | None = None, out: Output | None = None
+    source: Source, plans: Plans, constraints: OptionalConstraints = None, out: Output | None = None
 ) -> CallToolResult:
     """Validate one fingerprinted plan on a copy and optionally export the passing project."""
     return _invoke("validate_candidate", source=source, plans=plans, constraints=constraints, out=out)
@@ -154,7 +195,7 @@ def validate_candidate(
 
 @mcp.tool(annotations=LIVE)
 def apply_candidate(
-    source: Source, plans: Plans, constraints: Constraints | None = None, confirm: Confirm = False
+    source: Source, plans: Plans, constraints: OptionalConstraints = None, confirm: Confirm = False
 ) -> CallToolResult:
     """Apply one reviewed additive candidate to the matching open PCB after explicit approval."""
     return _invoke("apply_candidate", source=source, plans=plans, constraints=constraints, confirm=confirm)
@@ -168,10 +209,11 @@ def rollback_candidate(source: Source, receipt: str, confirm: Confirm = False) -
 
 @mcp.tool(annotations=READ_ONLY)
 def run_benchmark(
-    constraints: Annotated[JsonObject, Field(description=(
-        "Benchmark options including mode (quick or full), repeats, fixture, demos_dir, "
-        "and the applicable trusted repair limits."
-    ))] | None = None,
+    constraints: Annotated[JsonObject | None, Field(description=(
+        "For quick or full mode use repeats, fixture, demos_dir and applicable trusted "
+        "repair limits. For the fixed synthetic classic/dense suite supply only "
+        '{"mode":"blocked"}.'
+    ))] = None,
 ) -> CallToolResult:
     """Benchmark repairs on disposable project copies."""
     return _invoke("run_benchmark", constraints=constraints)

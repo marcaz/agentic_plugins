@@ -22,6 +22,14 @@ Set `KICAD_CLI` to an absolute executable path if `kicad-cli.exe` is outside the
 
 ## Offline workflow
 
+The default `dense` strategy searches between connected copper islands and tries
+direct paths, two-front detours and alternative grid origins. To inspect obstacles,
+use `analyze_blockers`. To authorize local replacements, set `strategy` to
+`reroute` and name any additional nets in `reroute_nets`. Use `plan_reroute` to
+preview those changes. Leave `movable` empty to keep all footprints fixed.
+Use `analyze_electrical_constraints` for explicitly declared pair checks and
+return-path advisories. [Dense routing and validation results](docs/results.md)
+
 Start with a saved, self-contained project. Keep the same-stem `.kicad_pcb`, `.kicad_pro`, and `.kicad_sch` together with any custom rules, child sheets and project-local libraries. Store constraints and reports separately from the project. Set exact net names, allowed copper layers, and budgets before generating candidates.
 
 ```powershell
@@ -48,7 +56,14 @@ $proposals = Join-Path $work 'proposals.json'
 & $engine -B .\toolkit.py compare_candidates $board --constraints $limits --plans $proposals --out (Join-Path $work 'candidate')
 ```
 
-Replace the example board path and net names with values from the project. Run the comparison only when generation returns at least one proposal. Review `status`, the before/after metrics, trial reasons and the selected plan. Open any exported candidate in KiCad and review the actual copper, including nearby pours and the affected signal's return path. Use `validate_candidate` to check a single plan, or `optimize_board` to generate and evaluate in one command. With `max_rounds` greater than one, optimization replans from the first accepted result of each round and applies the length and via budgets across the offline sequence.
+Replace the example board path and net names with values from the project. Run the comparison only when generation returns at least one proposal. Review `status`, the before/after metrics, trial reasons and the selected plan. Open any exported candidate in KiCad and review the actual copper, including nearby pours and the affected signal's return path. Use `validate_candidate` to check a single plan, or `optimize_board` to generate and evaluate in one command.
+
+With `max_rounds` greater than one, the default search replans after each passing repair.
+Increase `beam_width` to retain competing sequences, and allow at least that many
+`max_candidates` per round. Each branch has cumulative copper and via limits.
+`profile_optimization` runs the search without exporting a project. Its profile includes
+proposal, staging, DRC and validation times. Parallel DRC times are summed across workers.
+Revalidate plans reviewed by an older toolkit before applying them in the editor.
 
 For live application, keep the accepted single-round result containing `plan.review_hash` and reuse the exact same constraints. Validate raw proposals before applying them. [Live authorization and rollback](docs/live-and-mcp.md)
 
