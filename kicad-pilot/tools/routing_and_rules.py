@@ -207,6 +207,8 @@ def resize_net_tracks_and_vias(
     if not updated:
         return json.dumps({"status": "no_op", "note": "No matching tracks or vias found."})
 
+    if any(item.locked for item in updated):
+        return json.dumps({"status": "error", "error": "Resize would modify locked copper"})
     with live_commit(board, f"KiCad Pilot: resize {len(updated)} tracks/vias on {net_name or 'selection'}"):
         board.update_items(updated)
 
@@ -386,6 +388,8 @@ def push_tracks_and_vias(
             rubberbanded.append(t)
 
     updated: list[Any] = target_tracks + target_vias + rubberbanded
+    if any(item.locked for item in updated):
+        return json.dumps({"status": "error", "error": "Push would modify locked copper"})
     with live_commit(board, f"KiCad Pilot: push {len(target_tracks)} tracks & {len(target_vias)} vias"):
         board.update_items(updated)
 
@@ -471,6 +475,8 @@ def apply_teardrops(enabled: bool = True, selected_only: bool = False) -> str:
     for v in vias:
         v.teardrop.mode = mode
 
+    if any(v.locked for v in vias):
+        return json.dumps({"status": "error", "error": "Teardrops would modify locked vias"})
     with live_commit(board, f"KiCad Pilot: {'enable' if enabled else 'disable'} teardrops on {len(vias)} vias"):
         board.update_items(vias)
 
@@ -572,6 +578,8 @@ def round_tracks(net_name: str = "", selected_only: bool = True, fillet_mm: floa
         return json.dumps({"status": "no_op", "note": "No eligible sharp corners found to fillet."})
 
     updated_tracks = [tracks[idx] for idx in sorted(modified)]
+    if any(item.locked for item in updated_tracks):
+        return json.dumps({"status": "error", "error": "Rounding would modify locked tracks"})
     with live_commit(board, f"KiCad Pilot: round {len(arcs)} track corners"):
         board.update_items(updated_tracks)
         board.create_items(arcs)
@@ -592,11 +600,11 @@ def delete_tracks_and_vias(
     Provide at least one filter (net_names, selected_only=True, or box_uv) to avoid wiping the whole board.
 
     Args:
-        net_names: List of net names to rip up (case-insensitive exact match, e.g. ['Dosing_2', '3V3']).
+        net_names: Exact, case-sensitive net names.
         selected_only: If True, delete only the currently selected tracks and vias in KiCad.
         layer: Optional layer filter for tracks (e.g. 'F.Cu' or 'B.Cu').
         box_uv: Optional [u0, v0, u1, v1] normalized [0..100] region to rip up tracks/vias inside.
-        include_tracks: Delete matching straight & arc tracks (default True).
+        include_tracks: Delete matching straight tracks. Arc edits are refused.
         include_vias: Delete matching vias (default True).
     """
     if not selected_only and not net_names and not box_uv:
@@ -608,8 +616,13 @@ def delete_tracks_and_vias(
         )
 
     _, board = connect()
-    net_set = {n.strip().lower() for n in (net_names or []) if n.strip()}
-    layer_id = resolve_layer(board, layer) if layer.strip() else None
+    net_set = {n for n in (net_names or []) if n.strip()}
+    if (net_names and not net_set) or (box_uv is not None and
+            (len(box_uv) != 4 or not all(0 <= v <= 100 for v in box_uv))):
+        return json.dumps({"status": "error", "error": "Invalid delete filter"})
+    if layer.strip() and include_vias:
+        return json.dumps({"status": "error", "error": "Set include_vias=False for a layer-specific delete"})
+    layer_id = board.get_layer_by_name(layer) if layer.strip() else None
 
     rect_mm = None
     if box_uv and len(box_uv) == 4:
@@ -636,21 +649,21 @@ def delete_tracks_and_vias(
 
     if include_tracks:
         for t in tracks:
-            if net_set and (not t.net or t.net.name.lower() not in net_set):
+            if net_set and (not t.net or t.net.name not in net_set):
                 continue
             if layer_id is not None and t.layer != layer_id:
                 continue
             if rect_mm is not None:
                 sx, sy = to_mm(t.start.x), to_mm(t.start.y)
                 ex, ey = to_mm(t.end.x), to_mm(t.end.y)
-                if not (_in_rect(sx, sy) or _in_rect(ex, ey)):
+                if not (_in_rect(sx, sy) and _in_rect(ex, ey)):
                     continue
             to_delete.append(t)
             del_tracks += 1
 
     if include_vias:
         for v in vias:
-            if net_set and (not v.net or v.net.name.lower() not in net_set):
+            if net_set and (not v.net or v.net.name not in net_set):
                 continue
             if rect_mm is not None:
                 vx, vy = to_mm(v.position.x), to_mm(v.position.y)
@@ -662,6 +675,9 @@ def delete_tracks_and_vias(
     if not to_delete:
         return json.dumps({"status": "no_op", "note": "No matching tracks or vias found to delete."})
 
+    if any(item.locked or (isinstance(item, Via) and item.type != ViaType.VT_THROUGH)
+           or isinstance(item, ArcTrack) for item in to_delete):
+        return json.dumps({"status": "error", "error": "Cannot delete locked copper, arcs or non-through vias"})
     with live_commit(board, f"KiCad Pilot: delete {del_tracks} tracks & {del_vias} vias"):
         board.remove_items(to_delete)
 

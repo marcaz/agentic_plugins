@@ -6,7 +6,7 @@ import json
 import math
 from typing import Any
 
-from kipy.board_types import FootprintInstance, LockedState
+from kipy.board_types import FootprintInstance
 from kipy.geometry import Angle, Vector2
 from kipy.util.units import from_mm, to_mm
 
@@ -144,7 +144,7 @@ def lock_footprints(references: list[str], locked: bool = True) -> str:
     if not targets:
         return json.dumps({"status": "no_op", "missing": missing})
     for fp in targets:
-        fp.locked = LockedState.LS_LOCKED if locked else LockedState.LS_UNLOCKED
+        fp.locked = bool(locked)
     with live_commit(board, f"KiCad Pilot: {'lock' if locked else 'unlock'} {len(targets)} footprints"):
         board.update_items(targets)
     return json.dumps(
@@ -188,6 +188,8 @@ def move_footprints(moves: list[dict[str, Any]], commit_message: str = "KiCad Pi
     if not updated:
         return json.dumps({"status": "no_op", "missing": missing})
 
+    if any(fp.locked for fp in updated):
+        return json.dumps({"status": "error", "error": "Move includes locked footprints"})
     with live_commit(board, commit_message):
         board.update_items(updated)
 
@@ -265,6 +267,8 @@ def move_with_connected_tracks(
     fp.position = Vector2.from_xy_mm(cur_x + actual_dx, cur_y + actual_dy)
 
     items_to_update: list[Any] = [fp] + moved_tracks + moved_vias
+    if any(item.locked for item in items_to_update):
+        return json.dumps({"status": "error", "error": "Move includes locked items"})
     with live_commit(board, f"KiCad Pilot: move {reference} with {len(moved_tracks)} connected tracks"):
         board.update_items(items_to_update)
 
@@ -379,6 +383,8 @@ def place_near_pin(
     target.position = Vector2.from_xy_mm(tx, ty)
     target.orientation = Angle.from_degrees(desired_angle)
 
+    if target.locked:
+        return json.dumps({"status": "error", "error": "Target is locked"})
     with live_commit(board, f"KiCad Pilot: place {target_ref} near {anchor_ref} ({side_l})"):
         board.update_items([target])
 
@@ -1183,6 +1189,8 @@ def align_and_distribute(references: list[str], axis: str = "horizontal", spacin
     for idx, fp in enumerate(fps):
         fp.position = Vector2.from_xy_mm(x0 + idx * spacing_mm, y0) if horiz else Vector2.from_xy_mm(x0, y0 + idx * spacing_mm)
 
+    if any(fp.locked for fp in fps):
+        return json.dumps({"status": "error", "error": "Alignment includes locked footprints"})
     with live_commit(board, f"KiCad Pilot: align {len(fps)} footprints ({axis})"):
         board.update_items(fps)
 
@@ -1230,6 +1238,8 @@ def snap_components_near(
             tx, ty = ax + (aw / 2.0) + offset_mm, ay + step
         fp.position = Vector2.from_xy_mm(tx, ty)
 
+    if any(fp.locked for fp in targets):
+        return json.dumps({"status": "error", "error": "Snap includes locked footprints"})
     with live_commit(board, f"KiCad Pilot: snap {len(targets)} parts near {anchor_ref}"):
         board.update_items(targets)
 

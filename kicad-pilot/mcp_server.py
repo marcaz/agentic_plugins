@@ -116,21 +116,23 @@ def _wrap_with_journal(fn: Callable) -> Callable:
             except SchematicGuardError as exc:
                 return json.dumps(guard_error_payload(exc), indent=2)
         before_pcb = None if (is_sch and fn.__name__ != "apply_pin_swaps") else capture_board_snapshot()
+        failure = None
         try:
             result = fn(*args, **kwargs)
         except SchematicGuardError as exc:
             result = json.dumps(guard_error_payload(exc), indent=2)
         except Exception as exc:
             if "busy" in str(exc).lower():
-                import json as _json
-                return _json.dumps(
+                result = json.dumps(
                     {
                         "status": "error",
                         "error": "KiCad PCB Editor is currently busy (an active interactive tool or modal dialog is open). Click the PCB canvas, press Esc (or close any open dialog like DRC/Properties), and retry.",
                     },
                     indent=2,
                 )
-            raise
+            else:
+                # Multi-stage operations may already have committed a partial edit.
+                failure = exc
         rev: dict = {}
         if before_pcb is not None:
             after_pcb = capture_board_snapshot()
@@ -147,6 +149,8 @@ def _wrap_with_journal(fn: Callable) -> Callable:
                 }
         if has_revert_data(rev):
             append_journal_entry(fn.__name__, rev)
+        if failure is not None:
+            raise failure
         if rev.get("schematic_files"):
             result = _add_notes(result, sch_notes)
         return result

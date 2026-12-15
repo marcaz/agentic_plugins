@@ -18,6 +18,8 @@ accidentally overwrite your saved `.kicad_pcb` on disk.
 from __future__ import annotations
 
 import json
+from collections import Counter
+from fnmatch import fnmatchcase
 import math
 import os
 import re
@@ -28,7 +30,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from kipy.board_types import Track, Via, ViaType
+from kipy.board_types import BoardLayer, Track, Via, ViaType
 from kipy.geometry import Vector2
 from kipy.util.units import from_mm, to_mm
 
@@ -40,7 +42,9 @@ from tools.design_rules import (
 )
 from tools.ipc_client import (
     KICAD_CLI,
+    LAYER_NAME_MAP,
     connect,
+    get_board_file_path,
     fp_by_ref,
     fp_to_dict,
     live_commit,
@@ -98,6 +102,8 @@ def _parse_pcb_segments_and_vias(pcb_path: Path):
     import kicad_parser
 
     pcb = kicad_parser.parse_kicad_pcb(str(pcb_path))
+    if any(v.via_type != "through" for v in (pcb.vias or [])):
+        raise ValueError("Live routing cannot round-trip blind, buried or micro vias.")
     net_names = {nid: n.name for nid, n in (pcb.nets or {}).items()}
     segs = [
         (
@@ -124,6 +130,52 @@ def _parse_pcb_segments_and_vias(pcb_path: Path):
     return segs, vias
 
 
+def _routing_inputs(board, source):
+    files = {ext: source.with_suffix(ext).read_bytes() for ext in (".kicad_pcb", ".kicad_pro", ".kicad_dru")
+             if source.with_suffix(ext).exists()}
+    if ".kicad_pro" not in files or source.read_text(encoding="utf-8") != board.get_as_string():
+        raise ValueError("Routing requires a current IPC snapshot and saved project rules")
+    saved = get_board_file_path(board)
+    if saved is None or any(files.get(ext) != (saved.with_suffix(ext).read_bytes()
+                         if saved.with_suffix(ext).exists() else None) for ext in (".kicad_pro", ".kicad_dru")):
+        raise ValueError("Temporary project rules differ from the saved project")
+    return files
+
+
+def _verify_candidate(board, source, candidate, original):
+    """Run both checks with identical names and original design rules before IPC writes."""
+    def signatures(raw):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / source.name
+            for ext, content in original.items():
+                path.with_suffix(ext).write_bytes(content)
+            path.write_bytes(raw)
+            report = path.with_suffix(".json")
+            subprocess.run([KICAD_CLI, "pcb", "drc", "--format", "json", "--refill-zones",
+                            "--all-track-errors", "-o", str(report), str(path)],
+                           check=True, capture_output=True, timeout=120)
+            data = json.loads(report.read_bytes())
+            return Counter((section, f["severity"], f["type"], f["description"],
+                            tuple(sorted((i.get("uuid", ""), str(i["pos"])) for i in f["items"])))
+                           for section in ("violations", "unconnected_items") for f in data[section])
+
+    before = signatures(original[".kicad_pcb"])
+    added = signatures(candidate.read_bytes()) - before
+    if added:
+        raise ValueError(f"Router introduced {sum(added.values())} new findings: {next(iter(added))[:4]}")
+    if original != _routing_inputs(board, source):
+        raise ValueError("Board or rules changed while routing")
+
+
+def _layer_id(board, name):
+    layer = LAYER_NAME_MAP.get(name.lower())
+    if layer is None:
+        layer = board.get_layer_by_name(name)
+    if layer == BoardLayer.BL_UNDEFINED:
+        raise ValueError(f"Unknown layer: {name}")
+    return layer
+
+
 def _inject_routed_diff_into_live_board(
     board,
     before_segs: list[tuple],
@@ -132,45 +184,63 @@ def _inject_routed_diff_into_live_board(
     after_vias: list[tuple],
     rip_nets: set[str],
     commit_label: str,
+    scope: list[str],
 ) -> tuple[int, int, int]:
-    before_seg_set = set(before_segs)
-    before_via_set = set(before_vias)
-    new_segs = [s for s in after_segs if s not in before_seg_set]
-    new_vias = [v for v in after_vias if v not in before_via_set]
-
+    # Keep unchanged objects (and their UUIDs and properties) even during rip-up.
+    new_segs = list((Counter(after_segs) - Counter(before_segs)).elements())
+    new_vias = list((Counter(after_vias) - Counter(before_vias)).elements())
+    removed_segs = Counter(before_segs) - Counter(after_segs)
+    removed_vias = Counter(before_vias) - Counter(after_vias)
+    net_cache = {n.name: n for n in board.get_nets() if n.name}
+    for row in new_segs + new_vias:
+        if row[0] not in net_cache or not any(row[0] == p or fnmatchcase(row[0], p) for p in scope):
+            raise ValueError("Router proposed copper outside the requested nets")
+    if any(row[0] not in rip_nets for row in (*removed_segs, *removed_vias)):
+        raise ValueError("Router removed copper outside the explicit rip-up scope")
     to_remove: list[Any] = []
-    if rip_nets:
-        rip_lower = {n.lower() for n in rip_nets}
+    if removed_segs or removed_vias:
+        if not {r[0] for r in (*removed_segs, *removed_vias)} <= {r[0] for r in after_segs}:
+            raise ValueError("Router returned no replacement tracks")
+        def mm(value):
+            return round(to_mm(value), 4)
+        layers = {name: _layer_id(board, name) for name in {s[1] for s in removed_segs}}
+        targets = Counter((net, layers[layer], *rest) for net, layer, *rest in removed_segs.elements())
         for tr in board.get_tracks():
-            if tr.net and tr.net.name.lower() in rip_lower:
+            if not tr.net or tr.net.name not in rip_nets:
+                continue
+            if not isinstance(tr, Track) or tr.locked:
+                raise ValueError("Cannot rip a net with arcs or locked tracks")
+            sig = (tr.net.name, tr.layer, mm(tr.width), mm(tr.start.x), mm(tr.start.y), mm(tr.end.x), mm(tr.end.y))
+            if targets[sig]:
+                targets[sig] -= 1
                 to_remove.append(tr)
         for v in board.get_vias():
-            if v.net and v.net.name.lower() in rip_lower:
+            if not v.net or v.net.name not in rip_nets:
+                continue
+            if v.locked or v.type != ViaType.VT_THROUGH:
+                raise ValueError("Cannot rip a net with locked or non-through vias")
+            sig = (v.net.name, mm(v.position.x), mm(v.position.y), mm(v.diameter), mm(v.drill_diameter))
+            if removed_vias[sig]:
+                removed_vias[sig] -= 1
                 to_remove.append(v)
-        new_segs = [s for s in after_segs if s[0].lower() in rip_lower or s not in before_seg_set]
-        new_vias = [v for v in after_vias if v[0].lower() in rip_lower or v not in before_via_set]
+        if any(targets.values()) or any(removed_vias.values()):
+            raise ValueError("Live copper no longer matches the router snapshot")
 
     to_create: list[Any] = []
-    net_cache: dict[str, Any] = {}
+    layer_ids = {name: _layer_id(board, name) for name in {s[1] for s in new_segs}}
     for nname, layer, width, sx, sy, ex, ey in new_segs:
-        if nname not in net_cache:
-            net_cache[nname] = resolve_net(board, nname) if nname else None
         tr = Track()
-        if net_cache[nname]:
-            tr.net = net_cache[nname]
-        tr.layer = resolve_layer(board, layer)
+        tr.net = net_cache[nname]
+        tr.layer = layer_ids[layer]
         tr.width = from_mm(width)
         tr.start = Vector2.from_xy_mm(sx, sy)
         tr.end = Vector2.from_xy_mm(ex, ey)
         to_create.append(tr)
 
     for nname, vx, vy, size, drill in new_vias:
-        if nname not in net_cache:
-            net_cache[nname] = resolve_net(board, nname) if nname else None
         v = Via()
         v.type = ViaType.VT_THROUGH
-        if net_cache[nname]:
-            v.net = net_cache[nname]
+        v.net = net_cache[nname]
         v.position = Vector2.from_xy_mm(vx, vy)
         v.diameter = from_mm(size)
         v.drill_diameter = from_mm(drill)
@@ -503,7 +573,7 @@ def autoroute_nets(
     via_cost: int = 8000,
     power_nets: list[str] | None = None,
     power_widths_mm: list[float] | None = None,
-    allow_blocker_shove: bool = True,
+    allow_blocker_shove: bool = False,
 ) -> str:
     """Obstacle-aware Rust A* autorouting for one or more nets, injected LIVE into KiCad (never saves to disk).
 
@@ -519,6 +589,7 @@ def autoroute_nets(
         via_cost: Via penalty cost (higher keeps traces planar on their current layer, default 8000).
         power_nets: Optional list of wider net names to preserve custom trace widths.
         power_widths_mm: Optional matching widths in mm for power_nets.
+        allow_blocker_shove: Explicitly permit rerouting neighboring signals and adding escape stubs.
     """
     if not net_names:
         return json.dumps({"status": "error", "error": "Provide at least one net name in net_names."})
@@ -571,6 +642,7 @@ def autoroute_nets(
 
     with temp_board_snapshot(board) as in_pcb:
         out_pcb = in_pcb.parent / f"routed_{in_pcb.name}"
+        original = _routing_inputs(board, in_pcb)
         before_segs, before_vias = _parse_pcb_segments_and_vias(in_pcb)
 
         cmd = [
@@ -611,13 +683,7 @@ def autoroute_nets(
             cmd.extend(["--power-nets-widths", *[str(w) for w in power_widths_mm]])
 
         proc = subprocess.run(cmd, cwd=str(KRT_ROOT), capture_output=True, text=True, timeout=120)
-        # If route.py's improvement_gate reverted all copper (0 added) on a valid reroute, retry once with gate off
-        if out_pcb.exists() and '"improvement_gate": "reverted"' in (proc.stdout or ""):
-            import os as _os
-            retry_env = _os.environ.copy()
-            retry_env["KICAD_IMPROVEMENT_GATE"] = "0"
-            proc = subprocess.run(cmd, cwd=str(KRT_ROOT), env=retry_env, capture_output=True, text=True, timeout=120)
-        if not out_pcb.exists():
+        if proc.returncode or not out_pcb.exists() or '"improvement_gate": "reverted"' in (proc.stdout or ""):
             return json.dumps(
                 {
                     "status": "error",
@@ -628,6 +694,7 @@ def autoroute_nets(
                 indent=2,
             )
 
+        _verify_candidate(board, in_pcb, out_pcb, original)
         after_segs, after_vias = _parse_pcb_segments_and_vias(out_pcb)
         rip_set = set(net_names) if rip_existing else set()
         segs_added, vias_added, removed = _inject_routed_diff_into_live_board(
@@ -638,6 +705,7 @@ def autoroute_nets(
             after_vias,
             rip_set,
             f"KiCad Pilot Rust A*: route {', '.join(net_names[:3])}",
+            net_names,
         )
 
     route_summary: dict[str, Any] = {}
@@ -835,6 +903,7 @@ def autoroute_diff_pairs(
 
     with temp_board_snapshot(board) as in_pcb:
         out_pcb = in_pcb.parent / f"diff_{in_pcb.name}"
+        original = _routing_inputs(board, in_pcb)
         before_segs, before_vias = _parse_pcb_segments_and_vias(in_pcb)
 
         cmd = [
@@ -865,13 +934,7 @@ def autoroute_diff_pairs(
             cmd.extend(["--layers", *layers])
 
         proc = subprocess.run(cmd, cwd=str(KRT_ROOT), capture_output=True, text=True, timeout=120)
-        # If route.py's improvement_gate reverted all copper (0 added) on a valid reroute, retry once with gate off
-        if out_pcb.exists() and '"improvement_gate": "reverted"' in (proc.stdout or ""):
-            import os as _os
-            retry_env = _os.environ.copy()
-            retry_env["KICAD_IMPROVEMENT_GATE"] = "0"
-            proc = subprocess.run(cmd, cwd=str(KRT_ROOT), env=retry_env, capture_output=True, text=True, timeout=120)
-        if not out_pcb.exists():
+        if proc.returncode or not out_pcb.exists() or '"improvement_gate": "reverted"' in (proc.stdout or ""):
             return json.dumps(
                 {
                     "status": "error",
@@ -882,6 +945,7 @@ def autoroute_diff_pairs(
                 indent=2,
             )
 
+        _verify_candidate(board, in_pcb, out_pcb, original)
         after_segs, after_vias = _parse_pcb_segments_and_vias(out_pcb)
         segs_added, vias_added, _ = _inject_routed_diff_into_live_board(
             board,
@@ -891,6 +955,7 @@ def autoroute_diff_pairs(
             after_vias,
             set(),
             f"KiCad Pilot Dubins Diff-Pair: {', '.join(net_patterns[:2])}",
+            net_patterns,
         )
 
     diff_summary: dict[str, Any] = {}
@@ -1173,7 +1238,7 @@ def _smooth_unnatural_jogs(board, net_names: list[str], clearance_mm: float = 0.
     groups: dict[tuple[str, int, float], list[Track]] = {}
     for tr in all_trks:
         nlow = (tr.net.name if tr.net else "").lower()
-        if nlow in net_set:
+        if nlow in net_set and not tr.locked:
             groups.setdefault((nlow, int(tr.layer), round(to_mm(tr.width), 3)), []).append(tr)
 
     to_remove: list[Track] = []
@@ -1318,7 +1383,7 @@ def _prune_dangling_stubs(board, net_names: list[str]) -> int:
     while True:
         pruned_this_pass = []
         for tid, (nlow, layer, sp, ep) in list(endpoints.items()):
-            if tid not in alive:
+            if tid not in alive or alive[tid].locked:
                 continue
             anchors = anchors_by_net.get(nlow) or []
 
@@ -1849,6 +1914,11 @@ def move_group_and_reroute(
 
     to_update.extend(stitch_update_vias)
     to_remove.extend(stitch_remove_vias)
+
+    if any(item.locked for item in to_update + to_remove):
+        return json.dumps({"status": "error", "error": "Move would modify locked items."})
+    if any(isinstance(item, Via) and item.type != ViaType.VT_THROUGH for item in to_remove):
+        return json.dumps({"status": "error", "error": "Move would remove a non-through via."})
 
     with live_commit(board, f"KiCad Pilot: 3-stage move {', '.join(sorted(group_set)[:4])} ({dx_mm:+.2f}, {dy_mm:+.2f} mm)"):
         if to_remove:

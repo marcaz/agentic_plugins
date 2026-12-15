@@ -261,21 +261,18 @@ def simplify_traces(
     """Post-route trace simplification solver (TSCircuit AutoroutingPipelineSolver11_Simplification pattern).
 
     Merges back-to-back collinear track segments on the same net/layer/width into single clean segments
-    and collapses tiny zero-length / sub-`min_jog_mm` staircase slivers without altering electrical connectivity!
+    and removes zero-length tracks. min_jog_mm is retained for compatibility.
     """
     _, board = connect()
-    filter_set = {n.lower() for n in (net_names or [])}
-    eps = 0.02
-
-    # Group tracks by (net_name, layer, rounded_width)
+    # Group tracks by exact net, layer and width.
     groups: dict[tuple[str, int, float], list[Track]] = {}
     for tr in board.get_tracks():
-        if not isinstance(tr, Track):
+        if not isinstance(tr, Track) or tr.locked:
             continue
         nname = tr.net.name if tr.net and tr.net.name else ""
-        if filter_set and nname.lower() not in filter_set:
+        if not nname or (net_names and nname not in net_names):
             continue
-        w = round(to_mm(tr.width), 3)
+        w = to_mm(tr.width)
         groups.setdefault((nname, int(tr.layer), w), []).append(tr)
 
     # Collect pad/via pins so we never merge across a pad or via junction!
@@ -302,7 +299,7 @@ def simplify_traces(
         for tr in trks:
             s = (to_mm(tr.start.x), to_mm(tr.start.y))
             e = (to_mm(tr.end.x), to_mm(tr.end.y))
-            if math.hypot(e[0] - s[0], e[1] - s[1]) < min_jog_mm * 0.25:
+            if s == e:
                 to_remove.append(tr)
                 zero_removed += 1
                 continue
@@ -328,6 +325,8 @@ def simplify_traces(
                     continue
                 s1, e1, proto = virtual_segs[id1]
                 s2, e2, _ = virtual_segs[id2]
+                if not {s1, e1}.intersection((s2, e2)):
+                    continue
 
                 # Find shared point and outer endpoints a, b
                 if _key(*s1) == pt_k:
@@ -347,7 +346,7 @@ def simplify_traces(
                     continue
                 cross = abs(v1x * v2y - v1y * v2x) / (l1 * l2)
                 dot = (v1x * v2x + v1y * v2y) / (l1 * l2)
-                if cross < 0.015 and dot > 0.99:
+                if cross < 1e-12 and dot > 0.99:
                     # Merge id1 + id2 into single straight segment a -> b!
                     if id1 in segs:
                         replaced_orig_ids.add(id1)
