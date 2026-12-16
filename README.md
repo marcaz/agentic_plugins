@@ -8,10 +8,23 @@ A Claude Code & Claude Desktop plugin marketplace repository hosting autonomous 
 | :--- | :--- | :--- | :--- |
 | **`teamwork`** | `1.0.0` | [`./teamwork`](./teamwork) | Autonomous multi-agent engineering team: Sentinel lifecycle, task interview, spec mining & review, parallel scoped implementers, Gate 1 acceptance testing, Gate 2 sharded reviewer & challenger audits, and mandatory Victory Audit. |
 | **`eda-bridge`** | `0.1.0` | [`./eda-bridge`](./eda-bridge) | Live link to the EasyEDA Pro editor: read and edit PCB tracks, vias, arcs and pours from the command line, offline backup reader, stale-copper-net detection, and a local EasyEDA Pro extension API reference. Needs the bundled EasyEDA extension imported once. |
-| **`kicad-layout`** | `0.2.0` | [`./kicad-layout`](./kicad-layout) | Lay out and autoroute a KiCad 10 board section by section with KiCadRoutingTools, reusing a tested reference board, with a live layer monitor, replay and MP4 export. Bundles the `kicad_layout_kit` scripts. |
+| **`kicad-layout`** | `0.2.1` | [`./kicad-layout`](./kicad-layout) | Lay out and autoroute a KiCad 10 board section by section with KiCadRoutingTools, reusing a tested reference board, with a live layer monitor, replay and MP4 export. Bundles the `kicad_layout_kit` scripts. |
 | **`easyeda-cli`** | `0.1.0` | [`./easyeda-cli`](./easyeda-cli) | Design PCBs in EasyEDA Pro through its built-in CLI: project, modular schematic, PCB layout, DRC to zero, manufacturing files with a build report, JLCPCB order URL (you review and pay). Registers the `easyeda-pro --mcp stdio` server too. Needs the EasyEDA Pro desktop client 4.1.128+ and Node 18+. |
-| **`bomprice`** | `0.1.0` | [`./electronics_BOM_tool`](./electronics_BOM_tool/README.md) | Component prices, stock, lead times and lifecycle from DigiKey and Mouser (Nexar/Octopart on request) for part numbers or an Altium BOM, with price history. Asks for your API keys at install and keeps them in Claude Code's credential store. Needs `uv`. |
-| **`kicad-pilot`** | `0.1.0` | [`./kicad-pilot-plugin`](./kicad-pilot-plugin/README.md) | Registers the kicad-pilot live KiCad MCP server and the kicad-toolkit repair MCP server from your local checkout. Run `kicad-pilot/install.ps1` first. |
+| **`bomprice`** | `0.1.1` | [`./electronics_BOM_tool`](./electronics_BOM_tool/README.md) | Component prices, stock, lead times and lifecycle from DigiKey and Mouser (Nexar/Octopart on request) for part numbers or an Altium BOM, with price history. Asks for your API keys at install and keeps them in Claude Code's credential store. Needs `uv`. |
+| **`kicad-pilot`** | `0.1.1` | [`./kicad-pilot-plugin`](./kicad-pilot-plugin/README.md) | Registers the kicad-pilot live KiCad MCP server and the kicad-toolkit repair MCP server from your local checkout. Run `kicad-pilot/install.ps1` first, then `/kicad-pilot:check-setup`. |
+| **`gemcad`** | `0.6.10` | [`./gemcad`](./gemcad/UPSTREAM.md) | Google DeepMind's CAD and Simulation MCP server: mechanical and electrical CAD, FEA, CFD, thermal and circuit simulation, STEP/DFM checks, COTS parts, 3D viewer. **Proprietary** (Google Antigravity ToS), kept for private use only; do not make this repository public with it inside. Needs Node and Python 3.10–3.13. |
+| **`firmware-pio`** | `0.1.0` | [`./firmware-pio`](./firmware-pio/README.md) | PlatformIO firmware: `platformio.ini`, build, unit tests, upload and serial monitor for ESP32, STM32, RP2040 and AVR, plus a firmware-engineer agent. Flashing and monitoring always ask first. Adapted from o2scale/electronics-agent-kit (MIT). |
+
+### Third-party plugins (listed, not copied)
+
+| Plugin | Source | Description |
+| :--- | :--- | :--- |
+| **`kicad-happy`** | [aklofas/kicad-happy](https://github.com/aklofas/kicad-happy) at `v3.0.2` (MIT) | KiCad 5–10 design review from saved files: schematic, PCB and Gerber analysis, EMC pre-compliance, SPICE, datasheet extraction, LCSC/element14 sourcing, JLCPCB/PCBWay prep. 11 skills, no MCP server. It does not route or repair, and its `bom` skill writes part properties into `.kicad_sch`, so run it on a copy if that matters. |
+
+Notes for `kicad-happy` (reviewed 2026-12-16):
+- **Python:** it runs `python3` and needs Python 3.10+. On Windows, make sure `python3` is not the Microsoft Store stub (Settings > Apps > Advanced app settings > App execution aliases).
+- **Prices and stock:** use `bomprice`. kicad-happy's DigiKey and Mouser skills only work if you set their keys as environment variables, and none are passed to it by default. Don't follow the `export $(grep … secrets.env)` or curl-with-secrets examples in its DigiKey skill: they put keys into shell history and transcripts.
+- **Updating:** check the [release notes](https://github.com/aklofas/kicad-happy/releases), change `ref` in `.claude-plugin/marketplace.json`, then `/plugin marketplace update agentic-plugins`.
 
 ### Bundled tools
 
@@ -119,7 +132,31 @@ Run `kicad-pilot\install.ps1` in your clone first, then:
 /plugin install kicad-pilot@agentic-plugins
 ```
 
-Enter your clone's folder when asked. See [`kicad-pilot-plugin/README.md`](./kicad-pilot-plugin/README.md).
+Enter your clone's folder when asked, then run `/kicad-pilot:check-setup` to confirm the settings and that both servers start. See [`kicad-pilot-plugin/README.md`](./kicad-pilot-plugin/README.md).
+
+### gemcad
+
+```text
+/plugin install gemcad@agentic-plugins
+```
+
+Needs Node on PATH and Python 3.10–3.13. Its data, settings and any open-source CAD venv go to `~/.claude/plugins/data/gemcad-agentic-plugins/`. See [`gemcad/UPSTREAM.md`](./gemcad/UPSTREAM.md) for the licence, what was changed and how to refresh it.
+
+### firmware-pio
+
+```text
+/plugin install firmware-pio@agentic-plugins
+```
+
+Needs the PlatformIO CLI (`uv tool install platformio`). See [`firmware-pio/README.md`](./firmware-pio/README.md).
+
+### kicad-happy
+
+```text
+/plugin install kicad-happy@agentic-plugins
+```
+
+See the third-party notes above.
 
 ### kicad-layout
 

@@ -1,6 +1,6 @@
 ---
 name: "kicad-autoroute-layout"
-description: "Lay out and autoroute a KiCad 10 board section by section with KiCadRoutingTools, reusing a tested reference board, with a live layer monitor, replay and MP4 export."
+description: "Lay out and autoroute a KiCad 10 board section by section with KiCadRoutingTools, reusing a tested reference board, with a live layer monitor, replay and MP4 export. Only when the user asks to place or route a board, not for design review."
 ---
 
 # KiCad autoroute layout with kicad_layout_kit

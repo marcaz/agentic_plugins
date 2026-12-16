@@ -22,7 +22,16 @@ cache. The plugin points at your checkout instead.
 
 3. When asked, enter the checkout folder (for example `E:\VTProjects\agentic_plugins`) and, if KiCad is
    not in the default location, the path to KiCad 10's `bin\python.exe`.
-4. Run `/reload-plugins` or restart, then check `/mcp`. Both servers should show as connected.
+4. Run `/reload-plugins` or restart, then run `/kicad-pilot:check-setup`. It checks the folder, the
+   kicad-pilot `.venv`, that the KiCad Python imports `pcbnew` 10.x, and that both servers start. Each failed
+   line says what to fix. `/mcp` should then show both servers as connected.
+
+Every new session also runs a quick check (file paths only, under a second). It shows a message only when a
+setting is missing or wrong. To run the full check outside Claude:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File kicad-pilot-plugin\scripts\check_setup.ps1 -CheckoutDir E:\VTProjects\agentic_plugins -KicadPython "C:\Program Files\KiCad\10.0\bin\python.exe" -Full
+```
 
 If you earlier registered either server with `claude mcp add`, remove that entry so it isn't loaded twice:
 

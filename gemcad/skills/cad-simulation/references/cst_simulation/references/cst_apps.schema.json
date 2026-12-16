@@ -1,0 +1,207 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CST Studio Suite Application Catalog Schema",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "suite",
+    "platform_support",
+    "excluded_apps",
+    "apps",
+    "companion_binaries"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string"
+    },
+    "suite": {
+      "type": "string",
+      "const": "cst_simulation"
+    },
+    "platform_support": {
+      "type": "object",
+      "required": ["primary_os", "install_root_discovery"],
+      "properties": {
+        "primary_os": {
+          "type": "string",
+          "const": "windows"
+        },
+        "install_root_discovery": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "bundled_python_rel": {
+          "type": "string"
+        },
+        "python_cst_libraries_rel": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "excluded_apps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "aliases", "reason"],
+        "properties": {
+          "name": { "type": "string" },
+          "aliases": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "reason": { "type": "string" }
+        },
+        "additionalProperties": false
+      }
+    },
+    "apps": {
+      "type": "array",
+      "minItems": 14,
+      "items": {
+        "type": "object",
+        "required": [
+          "index",
+          "key",
+          "name",
+          "slug",
+          "shortcut_name",
+          "shortcut_rel_path",
+          "aliases",
+          "category",
+          "exe_rel",
+          "launch_args",
+          "modes",
+          "batch_capable",
+          "admin_detect_only",
+          "expected_levels",
+          "description"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "key": {
+            "type": "string",
+            "pattern": "^[a-z0-9_]+$"
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string",
+            "pattern": "^[0-9]{2}_[a-z0-9_]+$"
+          },
+          "shortcut_name": {
+            "type": "string"
+          },
+          "shortcut_rel_path": {
+            "type": "string"
+          },
+          "aliases": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "string" }
+          },
+          "category": {
+            "type": "string",
+            "enum": ["GUI", "Tools", "License", "Documentation", "Admin"]
+          },
+          "exe_rel": {
+            "type": "string"
+          },
+          "child_exe_rel": {
+            "type": ["string", "null"]
+          },
+          "batch_exe_rel": {
+            "type": ["string", "null"]
+          },
+          "launch_args": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "batch_probe_args": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "modes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": ["gui", "headless", "browser_launcher", "detect_only"]
+            }
+          },
+          "batch_capable": {
+            "type": "boolean"
+          },
+          "admin_detect_only": {
+            "type": "boolean"
+          },
+          "expected_levels": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": ["L1", "L2", "L3"]
+            }
+          },
+          "script_languages": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": ["python", "vba", "spice", "cli"]
+            }
+          },
+          "cwd_rel": {
+            "type": ["string", "null"]
+          },
+          "extra_env": {
+            "type": "object",
+            "additionalProperties": { "type": "string" }
+          },
+          "acceptable_returncodes": {
+            "type": "array",
+            "items": { "type": "integer" }
+          },
+          "expected_screen_state": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "notes": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "companion_binaries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["key", "name", "exe_rel", "aliases", "acceptable_returncodes", "description"],
+        "properties": {
+          "key": { "type": "string" },
+          "name": { "type": "string" },
+          "exe_rel": { "type": "string" },
+          "aliases": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "probe_args": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "acceptable_returncodes": {
+            "type": "array",
+            "items": { "type": "integer" }
+          },
+          "description": { "type": "string" }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

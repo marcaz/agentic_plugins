@@ -1,12 +1,23 @@
 {
   "name": "bomprice",
-  "version": "0.1.0",
-  "description": "Electronic component prices, stock, lead times and lifecycle from DigiKey and Mouser (Nexar/Octopart on request). Prices single part numbers or an Altium BOM export and keeps price history in SQLite. MCP tools: get_price, check_bom, price_history, price_changes, api_usage.",
+  "displayName": "BOM Price",
+  "version": "0.1.1",
+  "description": "Use for part prices, stock, lead times, lifecycle and price history (DigiKey, Mouser, Nexar), for part numbers or an Altium BOM export. MCP tools: get_price, check_bom, price_history, price_changes, api_usage.",
   "author": {
-    "name": "marcaz"
+    "name": "marcaz",
+    "url": "https://github.com/marcaz/agentic_plugins"
   },
   "license": "MIT",
-  "keywords": ["bom", "pricing", "digikey", "mouser", "nexar", "octopart", "electronics", "altium"],
+  "keywords": [
+    "bom",
+    "pricing",
+    "digikey",
+    "mouser",
+    "nexar",
+    "octopart",
+    "electronics",
+    "altium"
+  ],
   "userConfig": {
     "digikey_client_id": {
       "type": "string",
@@ -45,7 +56,13 @@
   "mcpServers": {
     "bomprice": {
       "command": "uv",
-      "args": ["--directory", "${CLAUDE_PLUGIN_ROOT}", "run", "--no-dev", "bomprice-mcp"],
+      "args": [
+        "--directory",
+        "${CLAUDE_PLUGIN_ROOT}",
+        "run",
+        "--no-dev",
+        "bomprice-mcp"
+      ],
       "env": {
         "DIGIKEY_CLIENT_ID": "${user_config.digikey_client_id}",
         "DIGIKEY_CLIENT_SECRET": "${user_config.digikey_client_secret}",
@@ -54,5 +71,7 @@
         "NEXAR_CLIENT_SECRET": "${user_config.nexar_client_secret}"
       }
     }
-  }
+  },
+  "homepage": "https://github.com/marcaz/agentic_plugins/tree/main/electronics_BOM_tool",
+  "repository": "https://github.com/marcaz/agentic_plugins"
 }

@@ -1,6 +1,6 @@
 ---
 name: kicad-repair
-description: Diagnose opens, compare local copper repair candidates, and verify changes to an existing KiCad 10 PCB on Windows.
+description: Diagnose opens, compare local copper repair candidates, and verify changes to an existing KiCad 10 PCB on Windows. Use to fix opens or unrouted copper; not for general design review, EMC or schematic analysis.
 ---
 
 # KiCad PCB repair

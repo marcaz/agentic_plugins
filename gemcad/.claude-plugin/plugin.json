@@ -1,0 +1,46 @@
+{
+  "name": "gemcad",
+  "displayName": "CAD and Simulation (GemCAD)",
+  "version": "0.6.10",
+  "description": "Google DeepMind's GemCAD MCP server: 3D mechanical and electrical CAD, FEA, CFD, thermal and circuit simulation, STEP/DFM checks, COTS parts and an interactive 3D viewer. Drives commercial suites (SolidWorks, NX, Creo, CATIA, Onshape, Altium, Allegro, Ansys) or open-source ones (build123d, FreeCAD, OpenSCAD, KiCad, ngspice, CalculiX). Proprietary: see TOOL_LICENSES.md. Needs Node and Python 3.10-3.13.",
+  "author": {
+    "name": "Google DeepMind (packaged for Claude Code by marcaz)",
+    "url": "https://github.com/marcaz/agentic_plugins"
+  },
+  "homepage": "https://github.com/marcaz/agentic_plugins/tree/main/gemcad",
+  "repository": "https://github.com/marcaz/agentic_plugins",
+  "license": "SEE LICENSE IN TOOL_LICENSES.md",
+  "keywords": [
+    "cad",
+    "mcad",
+    "ecad",
+    "fea",
+    "cfd",
+    "thermal",
+    "spice",
+    "simulation",
+    "step",
+    "dfm",
+    "build123d",
+    "freecad",
+    "solidworks",
+    "onshape",
+    "3d-viewer"
+  ],
+  "mcpServers": {
+    "gemcad": {
+      "command": "node",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/bin/launch_mcp.mjs",
+        "--external",
+        "--data_dir=${CLAUDE_PLUGIN_DATA}"
+      ],
+      "env": {
+        "GEMCAD_DATA_DIR": "${CLAUDE_PLUGIN_DATA}",
+        "GEMCAD_CONFIG_PATH": "${CLAUDE_PLUGIN_DATA}/gemcad.json",
+        "ANTIGRAVITY_BUNDLED_PYTHON": "auto",
+        "GEMCAD_PLUGINS_DIR": "${CLAUDE_PLUGIN_DATA}/no-antigravity-plugins"
+      }
+    }
+  }
+}

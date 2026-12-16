@@ -1,0 +1,14 @@
+{
+  "name": "firmware-pio",
+  "displayName": "Firmware (PlatformIO)",
+  "version": "0.1.0",
+  "description": "Embedded firmware with PlatformIO: platformio.ini setup, build, unit tests, upload and serial monitor for ESP32, STM32, RP2040 and AVR, plus a firmware-engineer agent. Flashing and serial monitoring always ask first. Adapted from o2scale/electronics-agent-kit (MIT).",
+  "author": {
+    "name": "marcaz",
+    "url": "https://github.com/marcaz/agentic_plugins"
+  },
+  "homepage": "https://github.com/marcaz/agentic_plugins/tree/main/firmware-pio",
+  "repository": "https://github.com/marcaz/agentic_plugins",
+  "license": "MIT",
+  "keywords": ["platformio", "firmware", "embedded", "esp32", "stm32", "rp2040", "arduino", "esp-idf", "freertos"]
+}
