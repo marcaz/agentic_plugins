@@ -16,6 +16,7 @@ A Claude Code & Claude Desktop plugin marketplace repository hosting autonomous 
 | Tool | Path | Description |
 | :--- | :--- | :--- |
 | **`kicad-pilot`** | [`./kicad-pilot`](./kicad-pilot) | KiCad 9/10 MCP server (about 87 tools: inspect, audit, place, route, DRC/ERC, JLCPCB export) that edits the open board live over KiCad IPC. Third-party ([Ssbullock/kicad-pilot](https://github.com/Ssbullock/kicad-pilot)), vendored as a git subtree. Install and update steps: [`kicad-pilot/UPSTREAM.md`](./kicad-pilot/UPSTREAM.md). |
+| **`bomprice`** | [`./electronics_BOM_tool`](./electronics_BOM_tool/README.md) | Check component prices, availability and lead times for individual parts or an Altium BOM. Includes a CLI, web GUI and MCP server. |
 
 ---
 

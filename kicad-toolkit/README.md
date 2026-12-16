@@ -77,3 +77,5 @@ See the [Windows test results, limitations and priorities](docs/results.md).
 ```
 
 The benchmark operates on disposable copies of installed KiCad demo projects. Use a local fixture configuration for private benchmarks and keep their reports local. [CLI, constraints, plan format and benchmark options](docs/cli.md)
+
+[Offline paired routing benchmark](docs/paired-routing.md) compares the toolkit with the independent Pilot/KRT fork on the same private snapshot and separates degraded routes from paired results.
