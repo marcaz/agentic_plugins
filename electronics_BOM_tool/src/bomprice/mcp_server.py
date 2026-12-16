@@ -18,7 +18,8 @@ logging.basicConfig(stream=sys.stderr, level=logging.WARNING)  # stdout belongs 
 
 mcp = _Server(
     "bomprice",
-    instructions="Electronic component prices, stock, lead times and lifecycle from DigiKey and Mouser "
+    instructions="Use for part prices, stock, lead times, lifecycle and price history (DigiKey, Mouser, Nexar), "
+                 "including Altium BOMs. Data comes from DigiKey and Mouser "
                  "(Nexar/Octopart on request). Prices are in the configured currency, excluding VAT and shipping.",
 )
 _svc: PriceService | None = None

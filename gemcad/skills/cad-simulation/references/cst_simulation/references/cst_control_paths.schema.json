@@ -1,0 +1,101 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CST Studio Suite Control Paths Schema",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "suite",
+    "platform_rules",
+    "routes"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string"
+    },
+    "suite": {
+      "type": "string",
+      "const": "cst_simulation"
+    },
+    "platform_rules": {
+      "type": "object",
+      "required": [
+        "no_hide_on_python_de_new",
+        "cli_batch_hide_with_quit",
+        "attach_read_only_sha256",
+        "vba_add_to_history_persistence",
+        "wm_close_license_expiring_modal",
+        "idem_rc_1_success_and_mod_h5",
+        "pcb_cw_hole_winding_res5",
+        "license_manager_run_as_invoker"
+      ],
+      "additionalProperties": { "type": "string" }
+    },
+    "routes": {
+      "type": "array",
+      "minItems": 8,
+      "items": {
+        "type": "object",
+        "required": [
+          "task_id",
+          "title",
+          "solvers",
+          "apps",
+          "keywords",
+          "recommended_path",
+          "fallback_path",
+          "mcp_tools",
+          "key_apis",
+          "pitfalls"
+        ],
+        "properties": {
+          "task_id": { "type": "string" },
+          "title": { "type": "string" },
+          "solvers": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "apps": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "keywords": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "recommended_path": {
+            "type": "object",
+            "required": ["layer", "summary"],
+            "properties": {
+              "layer": { "type": "string" },
+              "summary": { "type": "string" }
+            },
+            "additionalProperties": false
+          },
+          "fallback_path": {
+            "type": "object",
+            "required": ["layer", "summary"],
+            "properties": {
+              "layer": { "type": "string" },
+              "summary": { "type": "string" }
+            },
+            "additionalProperties": false
+          },
+          "mcp_tools": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "key_apis": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "pitfalls": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

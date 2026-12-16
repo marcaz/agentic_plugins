@@ -1,0 +1,72 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "sigrity_control_paths.schema.json",
+  "title": "Cadence Sigrity Control Paths Routing Schema",
+  "description": "Schema for references/sigrity_control_paths.json mapping Sigrity, Clarity 3D, Celsius, PowerTree, PSpice, and Extracta tasks to ranked MCP tools and solver traps.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "platform_rules",
+    "tasks"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+$"
+    },
+    "description": {
+      "type": "string"
+    },
+    "platform_rules": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "rule_id",
+          "vendor",
+          "conditions",
+          "warning",
+          "recommended_kinds",
+          "source"
+        ]
+      }
+    },
+    "tasks": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "vendor",
+          "task_id",
+          "category",
+          "title",
+          "solver",
+          "app",
+          "keywords",
+          "paths"
+        ],
+        "properties": {
+          "paths": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": [
+                "kind",
+                "ref",
+                "app",
+                "before",
+                "after",
+                "traps",
+                "api_queries",
+                "source"
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

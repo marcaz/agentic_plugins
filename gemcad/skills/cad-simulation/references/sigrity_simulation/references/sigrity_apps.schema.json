@@ -1,0 +1,68 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "sigrity_apps.schema.json",
+  "title": "Cadence Sigrity 26-Application Registry Schema",
+  "description": "Schema for references/sigrity_apps.json describing all 26 Start Menu applications, CLI families, batch templates, license flags, and Tcl exit commands.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "app_count",
+    "apps"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+$"
+    },
+    "app_count": {
+      "type": "integer",
+      "const": 26
+    },
+    "description": {
+      "type": "string"
+    },
+    "cli_families": {
+      "type": "object"
+    },
+    "apps": {
+      "type": "array",
+      "minItems": 26,
+      "maxItems": 26,
+      "items": {
+        "type": "object",
+        "required": [
+          "index",
+          "key",
+          "name",
+          "display_name",
+          "slug",
+          "shortcut_name",
+          "shortcut_rel_path",
+          "aliases",
+          "category",
+          "group",
+          "exe_rel",
+          "gui_exe_rel",
+          "batch_exe_rel",
+          "console_companion_exe_rel",
+          "cli_family",
+          "modes",
+          "batch_capable",
+          "gui_only",
+          "gui_args",
+          "working_batch_form",
+          "batch_flags",
+          "batch_argv_template",
+          "license_flag",
+          "license_suite",
+          "script_languages",
+          "exit_command",
+          "exit_command_tcl",
+          "gui_window_title",
+          "verify_level",
+          "expected_levels"
+        ]
+      }
+    }
+  }
+}

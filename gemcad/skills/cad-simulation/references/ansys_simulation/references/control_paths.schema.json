@@ -1,0 +1,256 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "control_paths.schema.json",
+  "title": "EDA Simulation Control Paths Routing Schema",
+  "description": "Vendor-extensible schema mapping simulation engineering tasks to ranked control paths (MCP tools, verified scripts, Python/COM/.NET APIs, and batch CLIs) with environment conditions, pre/post hooks, traps, and catalog lookup queries.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "tasks"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+$"
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1
+    },
+    "platform_rules": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/PlatformRule"
+      }
+    },
+    "tasks": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/definitions/Task"
+      }
+    }
+  },
+  "definitions": {
+    "PathKind": {
+      "type": "string",
+      "enum": [
+        "mcp_tool",
+        "script",
+        "pyaedt",
+        "pyedb",
+        "dotnet_edb",
+        "com",
+        "cli",
+        "siwave_cmd"
+      ]
+    },
+    "Conditions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "os",
+        "products",
+        "min_version",
+        "max_version",
+        "requires_live_session",
+        "min_object_count",
+        "max_object_count"
+      ],
+      "properties": {
+        "os": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "linux",
+              "windows",
+              "macos"
+            ]
+          }
+        },
+        "products": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9_]+$"
+          }
+        },
+        "min_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "max_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "requires_live_session": {
+          "type": "boolean"
+        },
+        "min_object_count": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "max_object_count": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        }
+      }
+    },
+    "ControlPath": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "ref",
+        "conditions",
+        "before",
+        "after",
+        "traps",
+        "api_queries",
+        "source"
+      ],
+      "properties": {
+        "kind": {
+          "$ref": "#/definitions/PathKind"
+        },
+        "ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "conditions": {
+          "$ref": "#/definitions/Conditions"
+        },
+        "before": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "after": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "traps": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "api_queries": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "Task": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "vendor",
+        "task_id",
+        "category",
+        "title",
+        "keywords",
+        "paths"
+      ],
+      "properties": {
+        "vendor": {
+          "type": "string",
+          "pattern": "^[a-z0-9_]+$"
+        },
+        "task_id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_-]*$"
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "keywords": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "paths": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/definitions/ControlPath"
+          }
+        }
+      }
+    },
+    "PlatformRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rule_id",
+        "vendor",
+        "conditions",
+        "warning",
+        "recommended_kinds",
+        "source"
+      ],
+      "properties": {
+        "rule_id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_-]*$"
+        },
+        "vendor": {
+          "type": "string",
+          "pattern": "^[a-z0-9_]+$"
+        },
+        "conditions": {
+          "$ref": "#/definitions/Conditions"
+        },
+        "warning": {
+          "type": "string",
+          "minLength": 1
+        },
+        "recommended_kinds": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/definitions/PathKind"
+          }
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}

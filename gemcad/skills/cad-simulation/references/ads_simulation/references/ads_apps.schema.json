@@ -1,0 +1,81 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "ads_apps.schema.json",
+  "title": "Keysight ADS Application Registry Schema",
+  "description": "Schema for references/ads_apps.json describing all Start Menu applications (excluding Uninstall), standalone batch solvers, and companion executables.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "server_name",
+    "start_menu_app_count",
+    "app_count",
+    "apps"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+$"
+    },
+    "server_name": {
+      "type": "string",
+      "const": "ads-simulation"
+    },
+    "start_menu_app_count": {
+      "type": "integer",
+      "const": 5
+    },
+    "app_count": {
+      "type": "integer",
+      "const": 9
+    },
+    "description": {
+      "type": "string"
+    },
+    "excluded_apps": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "apps": {
+      "type": "array",
+      "minItems": 9,
+      "maxItems": 9,
+      "items": {
+        "type": "object",
+        "required": [
+          "index",
+          "key",
+          "name",
+          "display_name",
+          "slug",
+          "shortcut_name",
+          "shortcut_rel_path",
+          "aliases",
+          "category",
+          "group",
+          "exe_rel",
+          "gui_exe_rel",
+          "batch_exe_rel",
+          "console_companion_exe_rel",
+          "spawned_child_exe_rel",
+          "cli_family",
+          "modes",
+          "batch_capable",
+          "gui_only",
+          "gui_args",
+          "working_batch_form",
+          "batch_flags",
+          "batch_argv_template",
+          "license_flag",
+          "license_suite",
+          "script_languages",
+          "exit_command",
+          "gui_window_title",
+          "verify_level",
+          "expected_levels"
+        ]
+      }
+    }
+  }
+}
