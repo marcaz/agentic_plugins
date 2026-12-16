@@ -3,8 +3,9 @@
   Checks the kicad-pilot plugin settings: the Agentic Plugins checkout and KiCad 10 Python.
 
 .DESCRIPTION
-  Reads the plugin options from CLAUDE_PLUGIN_OPTION_CHECKOUT_DIR and CLAUDE_PLUGIN_OPTION_KICAD_PYTHON
-  (set by Claude Code for plugin hooks), or from -CheckoutDir / -KicadPython.
+  Takes each setting from, in order: -CheckoutDir / -KicadPython; CLAUDE_PLUGIN_OPTION_CHECKOUT_DIR /
+  CLAUDE_PLUGIN_OPTION_KICAD_PYTHON (Claude Code sets these for plugin hooks only); the saved plugin settings
+  (pluginConfigs."kicad-pilot@<marketplace>".options in the Claude Code settings.json).
   -Hook   quick file checks only; prints nothing when all is well, else one JSON systemMessage.
   -Full   also imports pcbnew and starts both MCP servers to count their tools.
   Read-only: it never changes files or settings.
@@ -32,16 +33,36 @@ function Get-LastLine {
 
 function Clean([string]$p) {
     if ($null -eq $p) { return '' }
-    return $p.Trim().Trim('"')
+    $p = $p.Trim().Trim('"')
+    if ($p -like '*${*') { return '' }  # an unexpanded placeholder counts as not set
+    return $p
+}
+
+# Saved plugin settings, for runs that get neither parameters nor environment (e.g. from a command).
+function Get-SavedOption([string]$Key) {
+    $dir = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $env:USERPROFILE '.claude' }
+    foreach ($file in @((Join-Path $dir 'settings.json'), (Join-Path $dir 'settings.local.json'))) {
+        if (-not (Test-Path -LiteralPath $file)) { continue }
+        try { $cfg = Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json } catch { continue }
+        if ($null -eq $cfg.pluginConfigs) { continue }
+        foreach ($prop in $cfg.pluginConfigs.PSObject.Properties) {
+            if ($prop.Name -notlike 'kicad-pilot@*') { continue }
+            $value = Clean ([string]$prop.Value.options.$Key)
+            if ($value) { return $value }
+        }
+    }
+    return ''
 }
 
 $CheckoutDir = Clean $CheckoutDir
 $KicadPython = Clean $KicadPython
+if (-not $CheckoutDir) { $CheckoutDir = Get-SavedOption 'checkout_dir' }
+if (-not $KicadPython) { $KicadPython = Get-SavedOption 'kicad_python' }
 $settingsHint = 'set it in Claude > Plugins > KiCad Pilot > Settings, or run: claude plugin configure kicad-pilot@agentic-plugins'
 
 # --- Checkout ---------------------------------------------------------------------------------------
 $venvPy = $null
-if (-not $CheckoutDir -or $CheckoutDir -like '*${*') {
+if (-not $CheckoutDir) {
     Add-Check 'Agentic Plugins checkout' $false 'not set' $settingsHint
 } elseif (-not (Test-Path -LiteralPath $CheckoutDir -PathType Container)) {
     Add-Check 'Agentic Plugins checkout' $false "folder not found: $CheckoutDir" $settingsHint
@@ -62,7 +83,7 @@ if (-not $CheckoutDir -or $CheckoutDir -like '*${*') {
 
 # --- KiCad Python -----------------------------------------------------------------------------------
 $kicadOk = $false
-if (-not $KicadPython -or $KicadPython -like '*${*') {
+if (-not $KicadPython) {
     Add-Check 'KiCad 10 Python' $false 'not set' $settingsHint
 } elseif (-not (Test-Path -LiteralPath $KicadPython -PathType Leaf)) {
     Add-Check 'KiCad 10 Python' $false "file not found: $KicadPython" "point it at KiCad 10's bin\python.exe; $settingsHint"

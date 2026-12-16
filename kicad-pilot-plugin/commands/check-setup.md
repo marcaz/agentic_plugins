@@ -6,10 +6,10 @@ allowed-tools: Bash(powershell:*), PowerShell
 Run this command and show the user its output exactly as printed:
 
 ```
-powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${CLAUDE_PLUGIN_ROOT}/scripts/check_setup.ps1" -Full
+powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${CLAUDE_PLUGIN_ROOT}/scripts/check_setup.ps1" -CheckoutDir "${user_config.checkout_dir}" -KicadPython "${user_config.kicad_python}" -Full
 ```
 
-The script only reads files and starts the two MCP servers briefly to count their tools. It changes nothing.
+If a value shows up as an unexpanded `${user_config...}` placeholder, run it anyway: the script then reads the saved plugin settings itself. The script only reads files and starts the two MCP servers briefly to count their tools. It changes nothing.
 
 Then summarise in one or two sentences:
 - If every line is `[OK]`, say the plugin is set up correctly. If `/mcp` still shows a server as failed, suggest `/reload-plugins`.
