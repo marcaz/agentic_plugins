@@ -30,6 +30,10 @@ Notes:
 
 ## Pull upstream updates
 
+Read [the compatibility assessment](AUDIT.md#upstream) before pulling. The recorded split
+commit was absent from the upstream main history inspected on 2026-12-15. Rehearse the
+subtree merge on a separate branch and preserve local repair changes and tests.
+
 ```powershell
 git subtree pull --prefix kicad-pilot https://github.com/Ssbullock/kicad-pilot main --squash
 ```

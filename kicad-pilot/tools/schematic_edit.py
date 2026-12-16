@@ -651,7 +651,7 @@ def move_schematic_circuit(
         {
             "status": "ok",
             "schematic": str(sch_path),
-            "sheet_resized": sheet_resized,
+            "sheet_resized": None,
             "backup": str(backup),
             "offset_mm": [dx, dy],
             "blocks_moved": len(chosen),
@@ -699,7 +699,7 @@ def delete_schematic_items(
         {
             "status": "ok",
             "schematic": str(sch_path),
-            "sheet_resized": sheet_resized,
+            "sheet_resized": None,
             "backup": str(backup),
             "blocks_deleted": len(chosen),
             "erc_after": _run_erc_count(sch_path),
@@ -767,7 +767,7 @@ def add_schematic_symbol(
         {
             "status": "ok",
             "schematic": str(sch_path),
-            "sheet_resized": sheet_resized,
+            "sheet_resized": None,
             "backup": str(backup),
             "added_reference": new_ref,
             "at_mm": [_snap_grid(org[0] + dx), _snap_grid(org[1] + dy)],
@@ -828,7 +828,7 @@ def add_schematic_wire_and_label(
         {
             "status": "ok",
             "schematic": str(sch_path),
-            "sheet_resized": sheet_resized,
+            "sheet_resized": None,
             "backup": str(backup),
             "wire_segments_added": len(segs),
             "label_added": label_name,
