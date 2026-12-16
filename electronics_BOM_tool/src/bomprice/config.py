@@ -8,6 +8,23 @@ from dotenv import load_dotenv
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
+# Settings that hold keys. An empty value in the environment (e.g. a plugin option the user left blank)
+# must not hide the same key in a .env file, so empty ones are dropped before the .env files load.
+_KEY_VARS = ("DIGIKEY_CLIENT_ID", "DIGIKEY_CLIENT_SECRET", "MOUSER_API_KEY", "NEXAR_CLIENT_ID", "NEXAR_CLIENT_SECRET")
+
+
+def home_dir() -> Path:
+    """Folder for the user's .env, the SQLite cache and uploads.
+
+    BOMPRICE_HOME wins; a Claude Code plugin install uses its persistent plugin data folder, because the
+    plugin's own folder is replaced on every update; a source checkout keeps everything in the checkout.
+    """
+    for var in ("BOMPRICE_HOME", "CLAUDE_PLUGIN_DATA"):
+        v = (os.environ.get(var) or "").strip()
+        if v and "${" not in v:  # an unexpanded placeholder is not a path
+            return Path(v).expanduser()
+    return PROJECT_ROOT
+
 
 def _bool(v: str | None) -> bool:
     return (v or "").strip().lower() in ("1", "true", "yes", "on")
@@ -51,7 +68,16 @@ class Settings:
 
 
 def load_settings() -> Settings:
-    load_dotenv(PROJECT_ROOT / ".env")
+    for var in _KEY_VARS:
+        v = os.environ.get(var)
+        if v is not None and (not v.strip() or "${" in v):
+            del os.environ[var]
+    home = home_dir()
+    # load_dotenv never overrides, so the first source that sets a value wins:
+    # the process environment, then <home>/.env, then the checkout's .env, then ./.env.
+    load_dotenv(home / ".env")
+    if home != PROJECT_ROOT:
+        load_dotenv(PROJECT_ROOT / ".env")
     load_dotenv()  # a .env in the current directory, if any
     e = os.environ.get
     return Settings(
@@ -69,5 +95,5 @@ def load_settings() -> Settings:
         nexar_authorized_only=_bool(e("NEXAR_AUTHORIZED_ONLY")),
         currency=(e("BOMPRICE_CURRENCY") or "EUR").upper(),
         max_age_hours=_float(e("BOMPRICE_MAX_AGE_HOURS"), 24.0),
-        db_path=Path(e("BOMPRICE_DB") or PROJECT_ROOT / "data" / "bomprice.sqlite"),
+        db_path=Path(e("BOMPRICE_DB") or home / "data" / "bomprice.sqlite"),
     )

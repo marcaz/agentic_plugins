@@ -1,0 +1,58 @@
+{
+  "name": "bomprice",
+  "version": "0.1.0",
+  "description": "Electronic component prices, stock, lead times and lifecycle from DigiKey and Mouser (Nexar/Octopart on request). Prices single part numbers or an Altium BOM export and keeps price history in SQLite. MCP tools: get_price, check_bom, price_history, price_changes, api_usage.",
+  "author": {
+    "name": "marcaz"
+  },
+  "license": "MIT",
+  "keywords": ["bom", "pricing", "digikey", "mouser", "nexar", "octopart", "electronics", "altium"],
+  "userConfig": {
+    "digikey_client_id": {
+      "type": "string",
+      "title": "DigiKey client ID",
+      "description": "From developer.digikey.com, Production App with Product Information V4. Leave empty to skip DigiKey.",
+      "default": ""
+    },
+    "digikey_client_secret": {
+      "type": "string",
+      "title": "DigiKey client secret",
+      "description": "Kept in Claude Code's credential store.",
+      "sensitive": true,
+      "default": ""
+    },
+    "mouser_api_key": {
+      "type": "string",
+      "title": "Mouser Search API key",
+      "description": "From mouser.com, My Account, APIs. Kept in Claude Code's credential store. Leave empty to skip Mouser.",
+      "sensitive": true,
+      "default": ""
+    },
+    "nexar_client_id": {
+      "type": "string",
+      "title": "Nexar client ID (optional)",
+      "description": "From portal.nexar.com, an app with Supply scope. Used only when you ask for Nexar/Octopart.",
+      "default": ""
+    },
+    "nexar_client_secret": {
+      "type": "string",
+      "title": "Nexar client secret (optional)",
+      "description": "Kept in Claude Code's credential store.",
+      "sensitive": true,
+      "default": ""
+    }
+  },
+  "mcpServers": {
+    "bomprice": {
+      "command": "uv",
+      "args": ["--directory", "${CLAUDE_PLUGIN_ROOT}", "run", "--no-dev", "bomprice-mcp"],
+      "env": {
+        "DIGIKEY_CLIENT_ID": "${user_config.digikey_client_id}",
+        "DIGIKEY_CLIENT_SECRET": "${user_config.digikey_client_secret}",
+        "MOUSER_API_KEY": "${user_config.mouser_api_key}",
+        "NEXAR_CLIENT_ID": "${user_config.nexar_client_id}",
+        "NEXAR_CLIENT_SECRET": "${user_config.nexar_client_secret}"
+      }
+    }
+  }
+}

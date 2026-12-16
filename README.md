@@ -8,15 +8,16 @@ A Claude Code & Claude Desktop plugin marketplace repository hosting autonomous 
 | :--- | :--- | :--- | :--- |
 | **`teamwork`** | `1.0.0` | [`./teamwork`](./teamwork) | Autonomous multi-agent engineering team: Sentinel lifecycle, task interview, spec mining & review, parallel scoped implementers, Gate 1 acceptance testing, Gate 2 sharded reviewer & challenger audits, and mandatory Victory Audit. |
 | **`eda-bridge`** | `0.1.0` | [`./eda-bridge`](./eda-bridge) | Live link to the EasyEDA Pro editor: read and edit PCB tracks, vias, arcs and pours from the command line, offline backup reader, stale-copper-net detection, and a local EasyEDA Pro extension API reference. Needs the bundled EasyEDA extension imported once. |
-| **`kicad-layout`** | `0.1.0` | [`./kicad-layout`](./kicad-layout) | Lay out and autoroute a KiCad 10 board section by section with KiCadRoutingTools, reusing a tested reference board, with a live layer monitor, replay and MP4 export. Bundles the `kicad_layout_kit` scripts. |
+| **`kicad-layout`** | `0.2.0` | [`./kicad-layout`](./kicad-layout) | Lay out and autoroute a KiCad 10 board section by section with KiCadRoutingTools, reusing a tested reference board, with a live layer monitor, replay and MP4 export. Bundles the `kicad_layout_kit` scripts. |
 | **`easyeda-cli`** | `0.1.0` | [`./easyeda-cli`](./easyeda-cli) | Design PCBs in EasyEDA Pro through its built-in CLI: project, modular schematic, PCB layout, DRC to zero, manufacturing files with a build report, JLCPCB order URL (you review and pay). Registers the `easyeda-pro --mcp stdio` server too. Needs the EasyEDA Pro desktop client 4.1.128+ and Node 18+. |
+| **`bomprice`** | `0.1.0` | [`./electronics_BOM_tool`](./electronics_BOM_tool/README.md) | Component prices, stock, lead times and lifecycle from DigiKey and Mouser (Nexar/Octopart on request) for part numbers or an Altium BOM, with price history. Asks for your API keys at install and keeps them in Claude Code's credential store. Needs `uv`. |
+| **`kicad-pilot`** | `0.1.0` | [`./kicad-pilot-plugin`](./kicad-pilot-plugin/README.md) | Registers the kicad-pilot live KiCad MCP server and the kicad-toolkit repair MCP server from your local checkout. Run `kicad-pilot/install.ps1` first. |
 
-### Bundled tools (not marketplace plugins)
+### Bundled tools
 
 | Tool | Path | Description |
 | :--- | :--- | :--- |
-| **`kicad-pilot`** | [`./kicad-pilot`](./kicad-pilot) | KiCad 9/10 MCP server (about 87 tools: inspect, audit, place, route, DRC/ERC, JLCPCB export) that edits the open board live over KiCad IPC. Third-party ([Ssbullock/kicad-pilot](https://github.com/Ssbullock/kicad-pilot)), vendored as a git subtree. Install and update steps: [`kicad-pilot/UPSTREAM.md`](./kicad-pilot/UPSTREAM.md). |
-| **`bomprice`** | [`./electronics_BOM_tool`](./electronics_BOM_tool/README.md) | Check component prices, availability and lead times for individual parts or an Altium BOM. Includes a CLI, web GUI and MCP server. |
+| **`kicad-pilot`** | [`./kicad-pilot`](./kicad-pilot) | KiCad 9/10 MCP server (about 87 tools: inspect, audit, place, route, DRC/ERC, JLCPCB export) that edits the open board live over KiCad IPC. Third-party ([Ssbullock/kicad-pilot](https://github.com/Ssbullock/kicad-pilot)), vendored as a git subtree. Install and update steps: [`kicad-pilot/UPSTREAM.md`](./kicad-pilot/UPSTREAM.md). Registered in Claude by the `kicad-pilot` plugin. |
 
 ---
 
@@ -101,6 +102,24 @@ See [`teamwork/README.md`](./teamwork/README.md) for full architecture details, 
 ```
 
 Then import `eda-bridge/fc_eda_bridge.eext` into EasyEDA Pro once (Advanced → Extension Manager → Import), turn on **External interaction** for it, and ask Claude to work on the open board; the `easyeda-bridge` skill starts the local server and uses the CLI. See [`eda-bridge/README.md`](./eda-bridge/README.md).
+
+### bomprice
+
+```text
+/plugin install bomprice@agentic-plugins
+```
+
+Claude Code asks for your DigiKey, Mouser and optional Nexar keys when you install it. See [`electronics_BOM_tool/README.md`](./electronics_BOM_tool/README.md).
+
+### kicad-pilot
+
+Run `kicad-pilot\install.ps1` in your clone first, then:
+
+```text
+/plugin install kicad-pilot@agentic-plugins
+```
+
+Enter your clone's folder when asked. See [`kicad-pilot-plugin/README.md`](./kicad-pilot-plugin/README.md).
 
 ### kicad-layout
 

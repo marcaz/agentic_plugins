@@ -91,7 +91,16 @@ One lookup runs at a time, which protects the shared API quota. A running lookup
 
 ## 4. Use from Claude
 
-**Claude Code**: `.mcp.json` in this folder registers the server for sessions opened here. To use it in every project, register it for your user:
+**As a plugin (recommended).** Install it from the Agentic Plugins marketplace:
+
+```text
+/plugin marketplace add marcaz/agentic_plugins
+/plugin install bomprice@agentic-plugins
+```
+
+Claude Code asks for your DigiKey, Mouser and (optional) Nexar keys. The secrets go to Claude Code's credential store, not into a file. To change them later, run `claude plugin configure bomprice@agentic-plugins`. The plugin keeps its database and uploads in `~/.claude/plugins/data/bomprice-agentic-plugins/`, which survives plugin updates. You can also put a `.env` there for the other settings (budgets, currency, storefront). Keys you enter in the plugin take priority over the same keys in a `.env`. The first start installs the Python dependencies with `uv`, so it can take a minute. You need `uv` on your PATH.
+
+**From this checkout**: `.mcp.json` in this folder registers the server for sessions opened here. It reads `.env` and `data/` from this folder. Set `BOMPRICE_HOME` to keep them somewhere else. To use it in every project, register it for your user:
 
 ```powershell
 claude mcp add --scope user bomprice -- uv --directory "$((Get-Location).Path)" run bomprice-mcp
