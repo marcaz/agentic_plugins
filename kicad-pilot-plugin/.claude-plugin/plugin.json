@@ -1,7 +1,7 @@
 {
   "name": "kicad-pilot",
   "displayName": "KiCad Pilot",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Registers two KiCad 10 MCP servers from your local Agentic Plugins checkout: kicad-pilot (about 87 live tools over KiCad IPC: inspect, audit, place, route, DRC/ERC, JLCPCB export) and kicad-toolkit (offline PCB repair: diagnose opens, plan and compare reroute candidates, validate, reviewed live apply). Run kicad-pilot/install.ps1 first, then /kicad-pilot:check-setup to verify the settings.",
   "author": {
     "name": "marcaz",
@@ -10,7 +10,15 @@
   "homepage": "https://github.com/marcaz/agentic_plugins/tree/main/kicad-pilot-plugin",
   "repository": "https://github.com/marcaz/agentic_plugins",
   "license": "MIT",
-  "keywords": ["kicad", "pcb", "mcp", "routing", "drc", "repair", "electronics"],
+  "keywords": [
+    "kicad",
+    "pcb",
+    "mcp",
+    "routing",
+    "drc",
+    "repair",
+    "electronics"
+  ],
   "userConfig": {
     "checkout_dir": {
       "type": "directory",
@@ -29,11 +37,16 @@
   "mcpServers": {
     "kicad-pilot": {
       "command": "${user_config.checkout_dir}/kicad-pilot/.venv/Scripts/python.exe",
-      "args": ["${user_config.checkout_dir}/kicad-pilot/mcp_server.py"]
+      "args": [
+        "${user_config.checkout_dir}/kicad-pilot/mcp_server.py"
+      ]
     },
     "kicad-toolkit": {
       "command": "${user_config.checkout_dir}/kicad-pilot/.venv/Scripts/python.exe",
-      "args": ["-B", "${user_config.checkout_dir}/kicad-toolkit/adapters/mcp_server.py"],
+      "args": [
+        "-B",
+        "${user_config.checkout_dir}/kicad-toolkit/adapters/mcp_server.py"
+      ],
       "env": {
         "KICAD_PYTHON": "${user_config.kicad_python}",
         "KICAD_PILOT_PYTHON": "${user_config.checkout_dir}/kicad-pilot/.venv/Scripts/python.exe"

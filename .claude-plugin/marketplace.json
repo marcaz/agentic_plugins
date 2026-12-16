@@ -41,7 +41,7 @@
       "name": "kicad-pilot",
       "source": "./kicad-pilot-plugin",
       "description": "Registers the kicad-pilot live KiCad 10 MCP server and the kicad-toolkit repair MCP server from your local checkout (run kicad-pilot/install.ps1 first), with a setup check: /kicad-pilot:check-setup.",
-      "version": "0.1.1"
+      "version": "0.1.2"
     },
     {
       "name": "gemcad",
