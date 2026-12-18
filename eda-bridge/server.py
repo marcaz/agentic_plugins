@@ -212,6 +212,9 @@ class Bridge:
             if req.get("op") == "apply_plan":
                 hello = (self.hello or {}).get("info", {})
                 expected = req["params"]["expected"]
+                if (req["params"].get("kind") in ("project-begin", "project-next")
+                        and hello.get("extension") != "1.0.0-rc.1"):
+                    return {"ok": False, "error": "project commands require a matching extension"}
                 if hello.get("protocol") != 2 or expected.get("session") != hello["context"].get("session"):
                     return {"ok": False, "error": "stale session or unsupported extension"}
                 req = dict(req, deadline=int((time.time() + timeout) * 1000))
@@ -249,7 +252,7 @@ class Bridge:
     def status(self):
         with self.lock:
             up = self.sock is not None
-        return {"connected": up, "connected_at": self.connected_at, "last_rx": self.last_rx,
+        return {"server": "1.0.0-rc.1", "protocol": 2, "connected": up, "connected_at": self.connected_at, "last_rx": self.last_rx,
                 "hello": self.hello, "ws": f"ws://{HOST}:{WS_PORT}"}
 
 
@@ -357,7 +360,10 @@ class Http(BaseHTTPRequestHandler):
                     return self._json(200, {"ok": False, "error": "set FC_BRIDGE_TOKEN on server and client for writes"})
             res = BRIDGE.rpc(req, timeout)
             if category != "read":
-                log(f"category={category} ok={res.get('ok')}")
+                operation = (req.get("params") or {}).get("kind")
+                if operation not in ("project-begin", "project-next", "schematic"):
+                    operation = "other"
+                log(f"category={category} operation={operation} ok={res.get('ok')}")
         except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
             res = {"ok": False, "error": "invalid request"}
         except OSError:

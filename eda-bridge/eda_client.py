@@ -150,24 +150,37 @@ def apply_set_net(net, lines, vias, arcs=(), pours=()):
 def cmd_workflow(a):
     import workflow
     try:
-        result = workflow.execute(a, _http, rpc)
-        if getattr(a, "out", None):
+        import automation
+        if getattr(a, "out", None) and os.path.exists(a.out):
+            raise ValueError("output already exists")
+        if a.cmd=="project-apply" and a.out and os.path.abspath(a.out)==os.path.abspath(a.journal):
+            raise ValueError("journal and output must use different paths")
+        if a.cmd=="project-apply":
+            status = _http("/status")
+            if status.get("server")!="1.0.0-rc.1" or status.get("protocol")!=2:
+                raise ValueError("project editing requires the matching server")
+        result = automation.run(a, rpc) if getattr(a,"automation",False) else workflow.execute(a, _http, rpc)
+        if getattr(a, "out", None) and a.cmd != "circuit-preview":
             with open(a.out, "x", encoding="utf-8") as f:
                 if a.cmd == "schematic-netlist":
                     f.write(result.pop("netlist"))
                     result["file"] = a.out
                 else:
                     json.dump(result, f, ensure_ascii=False, indent=2)
+        if not isinstance(result,dict):
+            raise ValueError("invalid command result")
+        if result.get("kind") == "schematic":
+            result = {k:v for k,v in result.items() if k != "baseline"}
         print(json.dumps(result, ensure_ascii=False, indent=2))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, SystemExit, zipfile.BadZipFile) as exc:
         print(json.dumps({"outcome": "incomplete", "error": str(exc),
-                          "readback_required": a.cmd == "apply"}))
+                          "readback_required": a.cmd in ("apply","project-apply")}))
         raise SystemExit(2)
     if result.get("target_status") == "unresolved":
         raise SystemExit(2)
     if result.get("outcome") == "incomplete" or result.get("state", "ready") not in ("ready", "schematic_ready"):
         raise SystemExit(2)
-    if result.get("outcome") in ("violations", "review"):
+    if result.get("outcome") in ("violations", "review", "failed"):
         raise SystemExit(1)
 
 
@@ -240,6 +253,25 @@ def build_parser(description=__doc__, dump_dir=None):
     p.add_argument("--selected", action="store_true")
     p.add_argument("--out")
     p.set_defaults(fn=cmd_workflow)
+    for action in ("place", "wire", "rename"):
+        p = sub.add_parser("schematic-" + action, help="preview a schematic " + action + " operation")
+        p.add_argument("--out", help="write the reviewed plan to a new JSON file")
+        if action == "place":
+            p.add_argument("libraryUuid")
+            p.add_argument("uuid", help="device UUID")
+            p.add_argument("x", type=float)
+            p.add_argument("y", type=float)
+            p.add_argument("--rotation", choices=[0, 90, 180, 270], type=int, default=0)
+            p.add_argument("--mirror", action="store_true")
+            p.add_argument("--sub-part", dest="subPart")
+            p.add_argument("--designator")
+        elif action == "wire":
+            p.add_argument("net")
+            p.add_argument("line", type=float, nargs="+", help="x1 y1 x2 y2 ... in schematic coordinates")
+        else:
+            p.add_argument("old")
+            p.add_argument("net", help="new net name")
+        p.set_defaults(fn=cmd_workflow, action=action)
     p = sub.add_parser("schematic-pins", help="read pin nets for one exact schematic designator")
     p.add_argument("designator")
     p.set_defaults(fn=cmd_workflow)
@@ -272,6 +304,8 @@ def build_parser(description=__doc__, dump_dir=None):
     p.add_argument("target", help="namespace (pcb_PrimitivePour) or getter (pcb_PrimitivePour.get) with --id")
     p.add_argument("--id")
     p.set_defaults(fn=cmd_api)
+    import automation
+    automation.commands(sub, cmd_workflow)
     return ap, sub
 
 

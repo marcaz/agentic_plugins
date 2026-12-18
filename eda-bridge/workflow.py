@@ -1,5 +1,6 @@
 """Live workflows. Every long read is bracketed by fresh document queries."""
 import hashlib
+import io
 import json
 from pathlib import Path
 import time
@@ -77,6 +78,8 @@ def doctor(http, rpc, pcb=None):
         return {"state": "server_unavailable"}
     if not status.get("connected"):
         return {"state": "socket_disconnected"}
+    report["versions"] = {"client":"1.0.0-rc.1", "server":status.get("server"),
+                          "server_protocol":status.get("protocol")}
     report["handshake"] = status.get("hello")
     if status.get("connected_at"):
         report["handshake_age_seconds"] = time.time() - status["connected_at"]
@@ -84,6 +87,8 @@ def doctor(http, rpc, pcb=None):
         live = report["live"] = rpc("info", timeout=5)
         if not isinstance(live, dict):
             raise OSError()
+        report["versions"].update(editor=live.get("editor"), extension=live.get("extension"),
+                                  extension_protocol=live.get("protocol"))
     except (OSError, SystemExit, ValueError):
         return dict(report, state="editor_unresponsive")
     if not pcb and (live.get("doc") or {}).get("documentType") == 1:
@@ -272,6 +277,46 @@ def read(path):
     return json.loads(Path(path).read_text(encoding="utf-8-sig"))
 
 
+def schematic_plan(rpc, request):
+    info = rpc("info")
+    before = schematic_context(info)
+    if not info.get("schematicEdits"):
+        raise ValueError("schematic edits require the updated FC Bridge extension and native editing APIs")
+    json.dumps(request, allow_nan=False)
+    plan = rpc("schematic_plan", params=request, timeout=180)
+    if (not isinstance(plan, dict) or plan.get("kind") != "schematic" or not plan.get("steps")
+            or plan.get("request") != request or plan.get("expected") != info["context"]
+            or before != schematic_context(rpc("info"))):
+        raise ValueError("incomplete plan or schematic changed during preview")
+    return plan
+
+
+def apply_reviewed(plan, recovery, rpc):
+    import epru
+    path = Path(recovery)
+    data = path.read_bytes()
+    text = epru.read_text(io.BytesIO(data))
+    if plan.get("kind") == "schematic":
+        page = plan["expected"]["pcb"]
+        matches = [d for d in epru.parse_docs(text) if d["type"] == "SCH_PAGE" and d["uuid"] == page]
+        if len(matches) != 1:
+            raise ValueError("recovery ZIP must contain the reviewed schematic page")
+        if plan != schematic_plan(rpc, plan["request"]):
+            raise ValueError("reviewed schematic plan no longer matches the editor")
+    else:
+        epru.load_pcb(text, plan["expected"]["pcb"], path.stat().st_mtime)
+        if context(rpc("info")) != plan["expected"]:
+            raise ValueError("PCB changed during recovery check")
+    recovery_ref = {"file": path.name, "sha256": hashlib.sha256(data).hexdigest()}
+    rows = rpc("apply_plan", params=dict(plan, recovery=recovery_ref), timeout=600)
+    if (not isinstance(rows, list) or len(rows) != len(plan["steps"]) or
+            any(any(row.get(k) != step[k] for k in ("kind","action","id"))
+                for row, step in zip(rows, plan["steps"]))):
+        raise ValueError("uncertain result, read back before recovery")
+    return {"outcome": "completed" if all(r.get("status") == "completed" for r in rows) else "incomplete",
+            "steps": rows}
+
+
 def execute(args, http, rpc):
     if args.cmd == "doctor":
         return doctor(http, rpc, args.pcb)
@@ -279,6 +324,12 @@ def execute(args, http, rpc):
         return schematic_pins(rpc, args.designator)
     if args.cmd == "schematic-netlist":
         return schematic_netlist(rpc, args.format)
+    if args.cmd in ("schematic-place", "schematic-wire", "schematic-rename"):
+        return schematic_plan(rpc, {k:v for k,v in vars(args).items() if k not in ("cmd","fn","out")})
+    if args.cmd == "apply":
+        plan = read(args.plan)
+        if plan.get("kind") == "schematic":
+            return apply_reviewed(plan, args.recovery, rpc)
     reader = Reader(rpc)
     if args.cmd == "drc":
         return reader.strict()
@@ -311,23 +362,11 @@ def execute(args, http, rpc):
     if args.cmd == "verify":
         return compare(read(args.before), reader.snapshot(), read(args.plan) if args.plan else None)
     if args.cmd == "apply":
-        import epru
-        plan = read(args.plan)
         if plan["expected"] != reader.ctx:
             raise ValueError("plan belongs to another PCB or session")
         from argparse import Namespace
         if plan != make_plan(reader.dump(), Namespace(**plan["request"])):
             raise ValueError("reviewed plan no longer matches live scope")
-        path = Path(args.recovery)
-        epru.load_pcb(epru.read_text(path), reader.ctx["pcb"], path.stat().st_mtime)
-        plan["recovery"] = {"file": path.name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
-        reader.check()
-        rows = rpc("apply_plan", params=plan, timeout=600)
-        if (not isinstance(rows, list) or len(rows) != len(plan["steps"]) or
-                any(any(row.get(k) != step[k] for k in ("kind","action","id"))
-                    for row, step in zip(rows, plan["steps"]))):
-            raise ValueError("uncertain result, read back before recovery")
-        return {"outcome": "completed" if all(r.get("status") == "completed" for r in rows) else "incomplete",
-                "steps": rows}
+        return apply_reviewed(plan, args.recovery, rpc)
     return make_plan(reader.dump(), args)
 

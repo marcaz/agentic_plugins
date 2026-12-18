@@ -1,0 +1,286 @@
+"""Schematic CLI adapter. Offline planning never calls an editor or applies a plan."""
+import copy
+import hashlib
+import io
+import json
+import secrets
+import time
+from pathlib import Path
+
+import circuit
+import engineering
+import epru
+import projects
+from workflow import read, schematic_context
+
+
+def electrical(tree):
+    """Normalize native schematic ERC. A missing tree or broken leaf is never clean."""
+    findings = []
+
+    def walk(nodes, path):
+        if not isinstance(nodes, list):
+            raise ValueError("invalid ERC tree")
+        for item in nodes:
+            if not isinstance(item, dict) or "__error" in item:
+                raise ValueError("invalid ERC item")
+            groups = [k for k in ("list", "children") if k in item]
+            if groups:
+                if len(groups) != 1 or not item[groups[0]] or "primitives" in item:
+                    raise ValueError("ambiguous ERC group")
+                walk(item[groups[0]], path + [item.get("name") or item.get("rule")])
+                continue
+            refs = item.get("primitives")
+            if (item.get("type") not in ("fatalError", "error", "warn")
+                    or not isinstance(item.get("rule"), str) or not item["rule"]
+                    or not isinstance(refs, list)
+                    or any(not isinstance(p, dict) or not p.get("primitiveId") for p in refs)):
+                raise ValueError("unrecognized ERC finding")
+            leaf = {k: item[k] for k in ("type", "rule", "net", "primitives") if k in item}
+            findings.append(dict(leaf, category=path))
+    try:
+        walk(tree, [])
+    except (ValueError, RecursionError) as exc:
+        return dict(outcome="incomplete", findings=findings, error=str(exc))
+    return dict(outcome="violations" if findings else "clean", findings=findings)
+
+
+def archive(path):
+    data = Path(path).read_bytes()
+    docs = epru.parse_docs(epru.read_text(io.BytesIO(data)))
+    pages = [d["uuid"] for d in docs if d["type"] == "SCH_PAGE"]
+    if not pages or not all(pages) or len(pages) != len(set(pages)):
+        raise ValueError("ambiguous or missing schematic pages in recovery ZIP")
+    return dict(file=Path(path).name, sha256=hashlib.sha256(data).hexdigest()), set(pages)
+
+
+def capture(rpc, native=None):
+    ctx = schematic_context(rpc("info"))
+    shot = rpc("project_snapshot", timeout=330)
+    rules = shot.pop("rules")
+    if native is not None:
+        native.extend(rules)
+    if (ctx != schematic_context(rpc("info")) or shot.get("project") != ctx["project"]
+            or shot.get("session") != ctx["session"] or shot["expected"]["pcb"] != ctx["page"]):
+        raise ValueError("project changed during snapshot")
+    groups = {page["schematic"] for page in shot["pages"]}
+    if not groups or groups != {r["schematic"] for r in rules} or len(rules) != len(groups):
+        raise ValueError("incomplete ERC coverage")
+    findings = []
+    for group in rules:
+        result = electrical(group["tree"])
+        findings.extend(result["findings"])
+        if result["outcome"] == "incomplete":
+            shot["errors"].append({"schematic": group["schematic"], "error": result["error"]})
+    shot["erc"] = dict(outcome="violations" if findings else "clean", findings=findings)
+    shot.update(timestamp=time.time(), unsaved=None)
+    if shot["coverage"] != "complete" or shot["errors"]:
+        shot.update(coverage="partial", outcome="incomplete")
+        shot["erc"]["outcome"] = "incomplete"
+    return shot
+
+
+def stable_capture(rpc, native=None):
+    first = capture(rpc)
+    if first["coverage"] != "complete":
+        return first
+    second = capture(rpc, native)
+    if any(first[k] != second[k] for k in ("expected", "pages", "erc", "coverage")):
+        raise ValueError("unstable project snapshot")
+    return second
+
+
+def certify(source, restored, path):
+    """A separately restored snapshot must match the source, including its live nets."""
+    evidence, ids = archive(path)
+    if source["project"] == restored["project"] or ids != {p["id"] for p in source["pages"]}:
+        raise ValueError("recovery requires a separate restored project and exact source page set")
+    if restored.get("recovery") != evidence:
+        raise ValueError("restored snapshot was not captured for this archive")
+    projects.match(source, restored)
+    return dict(source, recovery=evidence, unsaved=False)
+
+
+def review_spec(spec, snapshot):
+    if snapshot and spec.get("newPages"):
+        snapshot = projects._expand(snapshot, spec)[0]
+    return engineering.validate_spec(spec, snapshot)
+
+
+def checked_spec(snapshot, spec, rpc=None):
+    if not spec.get("parts"):
+        if spec.get("unresolved"):
+            raise ValueError("unresolved engineering questions")
+        return
+    if rpc:
+        spec = copy.deepcopy(spec)
+        for part in spec["parts"]:
+            result = engineering.inspect_device(rpc, part["device"])
+            if result["outcome"] != "verified":
+                raise ValueError("live device mapping not verified: " + part["ref"])
+            if result["device"] != part["device"]:
+                raise ValueError("library evidence changed since review: " + part["ref"])
+    result = review_spec(spec, snapshot)
+    if result["outcome"] != "verified":
+        raise ValueError("engineering checks: " + str(result["failures"] + result["missing"]))
+
+
+def _current(source, live):
+    if (source.get("coverage") != "complete" or live.get("coverage") != "complete"
+            or any(source[k] != live[k] for k in ("project", "session", "expected", "pages", "erc"))):
+        raise ValueError("the reviewed project or session changed")
+
+
+def execute_project(args, rpc):
+    """Only this command executes a project plan. Journal before sending each step."""
+    before, proposed = read(args.before), read(args.plan)
+    evidence, ids = archive(args.recovery)
+    if ids != {p["id"] for p in before["pages"]}:
+        raise ValueError("backup page set differs from destination")
+    if proposed["kind"] == "transfer":
+        if not all((args.original, args.copy_before, args.copy_after, args.copy_plan)):
+            raise ValueError("transfer requires original and verified copy evidence")
+        expected = projects.transfer(read(args.original), read(args.copy_before), read(args.copy_after),
+                                     before, read(args.copy_plan))
+        if expected["evidence"]["recovery"] != evidence:
+            raise ValueError("transfer recovery mismatch")
+        mode = "transfer"
+    else:
+        expected = projects.plan(before, proposed["request"])
+        if args.original:
+            original = read(args.original)
+            if original["project"] == before["project"]:
+                raise ValueError("working copy must have a separate identity")
+            projects.match(original, before)
+            mode = "working-copy"
+        else:
+            if len(expected["steps"]) != 1 or expected["steps"][0]["action"] != "wire":
+                raise ValueError("use a verified working copy for complex edits")
+            mode = "local"
+    if expected != proposed:
+        raise ValueError("changed plan or stale baseline")
+    if before.get("unsaved") is not False or before.get("recovery") != evidence:
+        raise ValueError("certify the destination recovery snapshot before applying")
+    info = rpc("info")
+    if info.get("extension") != "1.0.0-rc.1" or info.get("protocol") != 2:
+        raise ValueError("project editing requires the matching extension")
+    checked_spec(before, expected["request"], rpc)
+    rules = []
+    _current(before, stable_capture(rpc, rules))
+    ticket = secrets.token_hex(16)
+    common = dict(expected=before["expected"], runId=ticket)
+    projects.start_journal(args.journal, proposed)
+    begin = dict(common, kind="project-begin", mode=mode, steps=expected["steps"],
+                 recovery=evidence, baseline=before["pages"], rules=rules)
+    reply = rpc("apply_plan", params=begin, timeout=1500)
+    if reply != {"approved": True, "runId": ticket}:
+        raise ValueError("approval not confirmed")
+    for index, step in enumerate(expected["steps"]):
+        projects.record(args.journal, index, "started")
+        try:
+            row = rpc("apply_plan", params=dict(common, kind="project-next", index=index), timeout=300)
+            if not isinstance(row, dict) or row.get("status") != "completed" or row.get("action") != step["action"]:
+                raise ValueError("uncertain step result")
+        except (SystemExit, ValueError, OSError, TypeError) as error:
+            projects.record(args.journal, index, "uncertain", {"error": str(error)})
+            return dict(outcome="incomplete", journal=args.journal, requiresReadback=True,
+                        error=str(error), index=index)
+        projects.record(args.journal, index, "completed", row)
+    after = stable_capture(rpc)
+    result = projects.verify(before, after, proposed)
+    return dict(result, journal=args.journal, snapshot=after, requiresReadback=result["outcome"] != "verified")
+
+
+
+def commands(sub, fn):
+    """Keep live access explicit. All file outputs are exclusive creates."""
+    def command(name, description, *positional, optional=()):
+        p = sub.add_parser(name, help=description, description=description)
+        p.set_defaults(fn=fn, automation=True)
+        for arg in positional:
+            p.add_argument(arg)
+        for option in optional:
+            p.add_argument("--"+option)
+        p.add_argument("--out", required=name=="circuit-preview", help="new output file")
+        return p
+
+    command("schematic-scan", "List live pages, parents and boards")
+    command("schematic-snapshot", "Read all pages twice and compare coverage", optional=["restored-from"])
+    command("schematic-erc", "Run strict electrical checks on the active schematic")
+    command("schematic-connect", "Preview a pin-to-pin wire in a snapshot", "snapshot", "page", "source", "target", "net")
+    command("device-search", "Search the live device library by keyword or LCSC ID", "query")
+    command("device-check", "Verify manufacturer, package and pin evidence", "device").add_argument("--live", action="store_true")
+    command("device-rank", "Rank qualified alternatives using recorded quotes", "candidates")
+    command("circuit-spec", "Validate a structured engineering specification", "spec", optional=["snapshot"])
+    for kind in ("circuit","project"):
+        command(kind+"-plan", "Plan changes against a complete snapshot", "snapshot", "spec")
+        command(kind+"-verify", "Compare a reviewed plan to observed changes", "before", "after", "plan")
+    command("circuit-preview", "Render the plan as a local SVG", "before", "plan")
+    command("project-diff", "Compare sheets, primitives, pin nets and ERC", "before", "after")
+    command("recovery-certify", "Compare a restored snapshot with its original", "before","restored","recovery")
+    command("transfer-plan", "Rebuild a verified working-copy plan for its original", "original", "copy_before",
+            "copy_after", "current", "copy_plan")
+    command("recovery-inspect", "Read the operation journal without replaying it", "journal")
+    command("project-apply", "Apply an approved plan and verify the resulting snapshot", "before","plan",
+            optional=["original","copy-before","copy-after","copy-plan"]).add_argument("--journal",required=True)
+    sub.choices["project-apply"].add_argument("--recovery",required=True)
+
+
+def run(a, rpc):
+    cmd = a.cmd
+    if cmd == "schematic-scan":
+        return rpc("project_scan")
+    if cmd == "schematic-snapshot":
+        snapshot = stable_capture(rpc)
+        if a.restored_from:
+            snapshot["recovery"] = archive(a.restored_from)[0]
+        return snapshot
+    if cmd == "schematic-erc":
+        ctx = schematic_context(rpc("info"))
+        result = electrical(rpc("call", path="sch_Drc.check", args=[True,False,True], timeout=180))
+        if ctx != schematic_context(rpc("info")):
+            raise ValueError("schematic changed during ERC")
+        return dict(result, context=ctx)
+    if cmd == "device-search":
+        return engineering.search(rpc, a.query)
+    if cmd == "device-check":
+        device = read(a.device)
+        return engineering.inspect_device(rpc,device) if a.live else engineering.check_device(device)
+    if cmd == "device-rank":
+        data = read(a.candidates)
+        return engineering.rank_candidates(data["requirements"],data["candidates"])
+    if cmd == "circuit-spec":
+        return review_spec(read(a.spec), read(a.snapshot) if a.snapshot else None)
+    if cmd in ("schematic-connect","circuit-plan","project-plan"):
+        snapshot = read(a.snapshot)
+        spec = ({"connections":[{"page":a.page,"from":a.source,"to":a.target,"net":a.net}]}
+                if cmd == "schematic-connect" else read(a.spec))
+        checked_spec(snapshot,spec)
+        if cmd == "circuit-plan":
+            if any(spec.get(k) for k in ("ports","flags","newPages")):
+                raise ValueError("use project-plan for ports, flags or new pages")
+            return circuit.plan(snapshot,spec)
+        return projects.plan(snapshot,spec)
+    if cmd in ("circuit-verify","project-verify"):
+        before, after, plan = read(a.before), read(a.after), read(a.plan)
+        verify = projects.verify if cmd=="project-verify" else circuit.verify
+        return verify(before,after,plan)
+    if cmd == "circuit-preview":
+        before, plan = read(a.before),read(a.plan)
+        render = circuit.preview if plan["kind"]=="circuit" else projects.preview
+        svg = render(before,plan)
+        with open(a.out,"x",encoding="utf-8") as f:
+            f.write(svg)
+        return {"file":a.out}
+    if cmd == "project-diff":
+        return projects.diff(read(a.before), read(a.after))
+    if cmd == "recovery-certify":
+        return certify(read(a.before),read(a.restored),a.recovery)
+    if cmd == "transfer-plan":
+        return projects.transfer(read(a.original),read(a.copy_before),read(a.copy_after),
+                                 read(a.current),read(a.copy_plan))
+    if cmd == "project-apply":
+        return execute_project(a,rpc)
+    if cmd == "recovery-inspect":
+        return projects.inspect_journal(a.journal)
+    raise ValueError("unsupported operation")

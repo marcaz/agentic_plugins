@@ -1,6 +1,8 @@
 # EasyEDA Pro bridge
 
-The Python client and local server use only the standard library. The plugin and extension are both version 0.2.1. Their wire protocol is version 2. A separate EasyEDA MCP connection does not indicate FC Bridge availability.
+The Python client and local server use only the standard library. The plugin and extension are both version 1.0.0-rc.1. Their wire protocol is version 2. A separate EasyEDA MCP connection does not indicate FC Bridge availability.
+
+**Release candidate.** The advanced workflow has passed simulated editor tests. Live import and production compatibility are pending. See [qualification results](QUALIFICATION.md) before considering any edits.
 
 ## Connect from Codex, Claude or a terminal
 
@@ -21,7 +23,89 @@ For a single part, run `python eda_client.py schematic-pins U1`. It checks the e
 
 Use `python eda_client.py schematic-netlist --format EasyEDA --out live.json` for a new UTF-8 file. Omit `--out` for JSON containing the page context and netlist text. The export can include multiple sheets. Match the exact component designator and pin numbers in the live data before drawing conclusions about wiring.
 
-Raw reads include `sch_Netlist.getNetlist`, `sch_ManufactureData.getNetlistFile` (returned as text), and `sch_Net.getNet`, `getAllNets`, `getAllNetsName` and `getCurrentProjectAllNets` when available. The bridge discards reads if the project, tab, page or session changes. Schematic edits remain blocked.
+Raw reads include `sch_Netlist.getNetlist`, `sch_ManufactureData.getNetlistFile` (returned as text), and `sch_Net.getNet`, `getAllNets`, `getAllNetsName` and `getCurrentProjectAllNets` when available. The bridge discards reads if the project, tab, page or session changes. Raw schematic writes remain blocked.
+
+## Engineer and review a circuit across sheets
+
+Use matching 1.0.0-rc.1 packages. Review [engineering evidence](ENGINEERING.md), [placement and routing](CIRCUIT.md) and [project transfer](PROJECTS.md). The engineering agent chooses the circuit and records the sources, assumptions, calculations, devices and intended pin pairs. Python checks that evidence and builds explicit operations. It cannot certify hardware performance.
+
+Start on the intended schematic. Use private paths for all arguments below. The examples use short relative names for readability. Each output must be a new file.
+
+```powershell
+python eda_client.py doctor
+python eda_client.py schematic-scan
+python eda_client.py schematic-snapshot --out source.json
+python eda_client.py schematic-erc
+python eda_client.py device-search "ORDER-CODE"
+python eda_client.py device-check selection.json --live --out checked.json
+python eda_client.py device-rank alternatives.json
+python eda_client.py circuit-spec spec.json --snapshot source.json
+python eda_client.py project-plan source.json spec.json --out proposal.json
+python eda_client.py circuit-preview source.json proposal.json --out proposal.svg
+```
+
+Scanning lists the active project's sheets. A snapshot opens and activates sheets as needed, leaves tabs open, restores the initial tab while the bridge controls focus, and compares two passes. Avoid changing focus during a scan. Check coverage, errors and electrical findings. A missing field or unresolved marker can prevent a dependent operation. Keep intended pin membership separate from ERC. The project diff reports added, removed and persisting findings.
+
+### Certify each destination before planning a write
+
+Arrange a restore of that destination's recovery ZIP in a separate disposable project. The bridge never exports, imports, saves, closes or switches projects automatically. Run the first command with that restored project active. Using --restored-from attests that this exact ZIP supplied the restore. The CLI hashes the file, checks source page IDs and compares the two snapshots with remapped identities. It cannot authenticate the origin of a restore or prove recovery of data outside the captured schematic. If unsaved work is uncertain, stop at preview.
+
+```powershell
+python eda_client.py schematic-snapshot --restored-from destination.zip --out restored.json
+python eda_client.py recovery-certify source.json restored.json destination.zip --out before.json
+```
+
+Regenerate and review the plan against the certified baseline. A single wire can use the local path with a verified recovery point. For example, replace PAGE, endpoints and net with the exact identities.
+
+```powershell
+python eda_client.py schematic-connect before.json PAGE U1.1 R1.1 TX --out wire.json
+python eda_client.py circuit-preview before.json wire.json --out wire.svg
+python eda_client.py project-apply before.json wire.json --recovery destination.zip --journal wire.jsonl
+```
+
+### Verify a working copy and transfer only the reviewed delta
+
+Use a separately supplied matching working copy for a block, multiple operations, ports, flags or new sheets. Certify the original and the copy separately as original.json and copy-before.json. Author the spec using the copy's page IDs. Run these commands on the copy after review and authorization. Writes use the shared token described below and one editor confirmation per plan. A circuit-plan is for analysis. Only a project-plan or transfer-plan is executable through project-apply.
+
+```powershell
+python eda_client.py project-plan copy-before.json spec.json --out copy-plan.json
+python eda_client.py circuit-preview copy-before.json copy-plan.json --out copy.svg
+python eda_client.py project-apply copy-before.json copy-plan.json --original original.json --recovery copy.zip --journal copy.jsonl --out result.json
+python eda_client.py schematic-snapshot --out copy-after.json
+python eda_client.py project-diff copy-before.json copy-after.json
+python eda_client.py project-verify copy-before.json copy-after.json copy-plan.json
+```
+
+Require verified readback. Return to the original, recapture and certify it as current.json against the same original recovery file. Changed session, stale baseline or ambiguous mapping requires fresh review. Inspect the resulting transfer and authorize it separately before applying.
+
+```powershell
+python eda_client.py transfer-plan original.json copy-before.json copy-after.json current.json copy-plan.json --out transfer.json
+python eda_client.py circuit-preview current.json transfer.json --out transfer.svg
+python eda_client.py project-apply current.json transfer.json --original original.json --copy-before copy-before.json --copy-after copy-after.json --copy-plan copy-plan.json --recovery original.zip --journal transfer.jsonl --out transfer-result.json
+```
+
+On interruption run `python eda_client.py recovery-inspect copy.jsonl` with the affected journal. Reconcile all attempted operations with fresh snapshots. Journal completion describes individual steps only. Verify the whole project separately. There is no automatic rollback or replay.
+
+## Edit the active schematic page
+
+Use matching versions of the client, server and extension. Restart the server after upgrading. Check `doctor` for `schematic_ready` and `live.schematicEdits`. Set the shared token as described under [Review and apply a plan](#review-and-apply-a-plan). Test on a disposable project first.
+
+Each command below previews a separate change. The coordinates are illustrative EasyEDA schematic coordinates. Replace the library and device UUIDs with a matching pair from your device library. Generate each plan against the current page after any earlier edits.
+
+```powershell
+python eda_client.py schematic-place LIBRARY_UUID DEVICE_UUID 100 200 --designator R10 --rotation 90 --out place.json
+python eda_client.py schematic-wire DATA 100 200 140 200 140 240 --out wire.json
+python eda_client.py schematic-rename DATA DATA_OUT --out rename.json
+```
+
+- **Placement** uses a library device and optionally a designator, `--sub-part`, `--mirror` and rotation in 90-degree increments. The editor assigns the primitive ID. Check the origin, orientation and clear space before applying.
+- **Wiring** uses a named, continuous horizontal or vertical polyline. Include exact pin and junction coordinates as vertices. Different-net wire endpoints, overlapping segments and implicit junctions are rejected. Interior crossings do not imply a connection. Pin contact and symbol overlap still need review. The editor may merge same-net wire groups.
+- **Rename** updates all exact matching wire groups on the active page. A destination that is already in use, a known port or flag controlling the net, a locked target or exported pins outside this page block the operation. Project-wide renames and net merges require separate review.
+- Use `call sch_PrimitiveComponent.getAll` and `call sch_PrimitiveWire.getAll` to inspect native geometry. Python callers can use `rpc("call", path="sch_PrimitiveComponent.getAllPinsByPrimitiveId", args=[primitive_id])` for pin coordinates.
+
+Review the preview and preserve the matching project backup ZIP containing the open SCH_PAGE. The saved plan contains private page geometry and exported pin assignments. Store it outside the checkout. To apply one reviewed plan, run `python eda_client.py apply wire.json --recovery backup.zip` and confirm the exact operations in EasyEDA. A page switch, reconnect or changed baseline invalidates the plan.
+
+Inspect returned primitive IDs and pin changes. Recheck intended endpoints with `schematic-pins` and run ERC in the editor. Geometry readback alone cannot establish that an intended pin was connected. An incomplete result may follow a partial edit. Stop, inspect the page and recover before making a fresh plan. The bridge never saves or rolls back automatically.
 
 ## Diagnose a PCB
 
@@ -51,9 +135,9 @@ If an ID is unresolved, check the active document and selection again. With sepa
 
 Writes are disabled unless the client and server share a private FC_BRIDGE_TOKEN. For a local PowerShell session, set `$env:FC_BRIDGE_TOKEN = python -c "import secrets; print(secrets.token_urlsafe(32))"` before launching both processes from that environment. Keep the token out of command arguments and logs.
 
-1. Preserve a recent recoverable EasyEDA project backup ZIP containing the target PCB. Protect other unsaved work. The client checks the PCB UUID and hashes the ZIP. It cannot prove the backup contains the latest unsaved changes.
-2. Generate a plan with `retag OLD NEW --out plan.json` or `repour --ids ID1 ID2 --out plan.json`. Retag covers matching lines, arcs, vias and pours. It rebuilds retagged pours. List any additional affected pours with `--rebuild ID1 ID2`. Repour accepts `--net` and `--layer`. Without filters it lists every pour for review. An explicit empty ID list is rejected.
-3. Add `--selected` to require exact selection equality. Review the saved file, including the project, PCB, evidence, before states and every operation. Use new file names for each plan.
+1. Preserve a recent recoverable EasyEDA project backup ZIP containing the target PCB or schematic page. Protect other unsaved work. The client checks the document UUID and hashes the ZIP. It cannot prove the backup contains the latest unsaved changes.
+2. For PCB changes, generate a plan with `retag OLD NEW --out plan.json` or `repour --ids ID1 ID2 --out plan.json`. Retag covers matching lines, arcs, vias and pours. It rebuilds retagged pours. List any additional affected pours with `--rebuild ID1 ID2`. Repour accepts `--net` and `--layer`. Without filters it lists every pour for review. An explicit empty ID list is rejected.
+3. For PCB edits, add `--selected` to require exact selection equality. Review the saved file, including the project, PCB, evidence, before states and every operation. Use new file names for each plan.
 4. Run `apply plan.json --recovery backup.zip`. The editor asks once for the listed operations. Cancel if anything differs. Each operation checks live context, lock, expected state and any required selection. Saving, reopening, rule changes and deletion are outside this command.
 5. On a partial failure, inspect completed, uncertain and unattempted steps. If the connection drops, the entire outstanding result may be unknown. Read back before planning recovery. Never retry a timed-out write automatically. Run strict DRC and compare snapshots. Verify pad connectivity and rules independently if data is incomplete.
 
