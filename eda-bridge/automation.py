@@ -10,7 +10,9 @@ from pathlib import Path
 import circuit
 import engineering
 import epru
+import netdiff
 import projects
+import supplier
 from version import PROTOCOL, VERSION
 from workflow import SAVE_STATE_REASON, read, schematic_context
 
@@ -245,7 +247,9 @@ def commands(sub, fn):
 
     command("schematic-scan", "List live pages, parents and boards")
     command("schematic-snapshot", "Read all pages twice and compare coverage", optional=["restored-from"])
-    command("schematic-erc", "Run strict electrical checks on the active schematic")
+    command("schematic-erc", "Run strict electrical checks on the active schematic",
+            optional=["snapshot", "supplier-listings"]).add_argument(
+        "--live-supplier", action="store_true", help="read supplier listings for the snapshot's supplier IDs")
     command("schematic-connect", "Preview a pin-to-pin wire in a snapshot", "snapshot", "page", "source", "target", "net")
     command("device-search", "Search the live device library by keyword or LCSC ID", "query")
     command("device-check", "Verify manufacturer, package and pin evidence", "device").add_argument("--live", action="store_true")
@@ -255,7 +259,8 @@ def commands(sub, fn):
         command(kind+"-plan", "Plan changes against a complete snapshot", "snapshot", "spec")
         command(kind+"-verify", "Compare a reviewed plan to observed changes", "before", "after", "plan")
     command("circuit-preview", "Render the plan as a local SVG", "before", "plan")
-    command("project-diff", "Compare sheets, primitives, pin nets and ERC", "before", "after")
+    command("project-diff", "Compare sheets, primitives, pin nets and ERC", "before", "after",
+            optional=["before-netlist", "after-netlist"])
     command("recovery-certify", "Compare a restored snapshot with its original", "before","restored","recovery")
     command("transfer-plan", "Rebuild a verified working-copy plan for its original", "original", "copy_before",
             "copy_after", "current", "copy_plan")
@@ -263,6 +268,20 @@ def commands(sub, fn):
     command("project-apply", "Apply an approved plan and verify the resulting snapshot", "before","plan",
             optional=["original","copy-before","copy-after","copy-plan"]).add_argument("--journal",required=True)
     sub.choices["project-apply"].add_argument("--recovery",required=True)
+
+
+def text(path):
+    """UTF-8 text input (BOM tolerated), never stripped."""
+    return Path(path).read_text(encoding="utf-8-sig")
+
+
+def supplier_ids(snapshot):
+    ids = set()
+    for page in (snapshot or {}).get("pages") or []:
+        for part in page.get("components") or []:
+            if isinstance(part.get("supplierId"), str) and part["supplierId"]:
+                ids.add(part["supplierId"])
+    return sorted(ids)
 
 
 def run(a, rpc):
@@ -276,10 +295,16 @@ def run(a, rpc):
         return snapshot
     if cmd == "schematic-erc":
         ctx = schematic_context(rpc("info"))
+        snapshot = read(a.snapshot) if getattr(a, "snapshot", None) else None
+        listings = read(a.supplier_listings) if getattr(a, "supplier_listings", None) else None
+        if listings is not None and getattr(a, "live_supplier", False):
+            raise ValueError("use either --supplier-listings or --live-supplier")
         result = electrical(rpc("call", path="sch_Drc.check", args=[True,False,True], timeout=180))
         if ctx != schematic_context(rpc("info")):
             raise ValueError("schematic changed during ERC")
-        return dict(result, context=ctx)
+        if getattr(a, "live_supplier", False):
+            listings = supplier.listings_live(rpc, supplier_ids(snapshot))
+        return supplier.annotate(dict(result, context=ctx), snapshot, listings)
     if cmd == "device-search":
         return engineering.search(rpc, a.query)
     if cmd == "device-check":
@@ -312,7 +337,17 @@ def run(a, rpc):
             f.write(svg)
         return {"file":a.out}
     if cmd == "project-diff":
-        return projects.diff(read(a.before), read(a.after))
+        names = getattr(a, "before_netlist", None), getattr(a, "after_netlist", None)
+        if (names[0] is None) != (names[1] is None):
+            raise ValueError("use --before-netlist and --after-netlist together")
+        before, after = read(a.before), read(a.after)
+        bn, an = (None, None) if names[0] is None else (text(names[0]), text(names[1]))
+        result = projects.diff(before, after)
+        result["netlist"] = netdiff.compare(before, after, bn, an)
+        if bn is not None and result["netlist"].get("coverage") != "complete":
+            result["schematicOutcome"] = result.get("outcome")
+            result["outcome"] = "incomplete"
+        return result
     if cmd == "recovery-certify":
         return certify(read(a.before),read(a.restored),a.recovery)
     if cmd == "transfer-plan":

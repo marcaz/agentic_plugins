@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import socket
 import time
 
 from diagnostics import compare, damaged, drc, sections
@@ -196,10 +197,30 @@ def doctor(http, rpc, pcb=None, expect_project=None):
     return _ready(report, "ready")
 
 
+def tolerant(rpc):
+    """Adapt a plain rpc (exits on failure) to the try_rpc result shape."""
+    def call(op, **kw):
+        try:
+            return {"ok": True, "result": rpc(op, **kw), "error": None, "timeout": False}
+        except (TimeoutError, socket.timeout):
+            return {"ok": False, "result": None, "error": "client timeout, effects unknown", "timeout": True}
+        except SystemExit as exc:
+            error = str(exc.code)
+            return {"ok": False, "result": None, "error": error, "timeout": "failed: timeout after" in error}
+        except OSError as exc:
+            return {"ok": False, "result": None, "error": str(exc) or "transport error", "timeout": False}
+    return call
+
+
+NETLIST_STATES = ("complete", "empty", "timeout", "invalid", "error")
+
+
 class Reader:
-    def __init__(self, rpc):
+    def __init__(self, rpc, try_rpc=None):
         self.rpc = rpc
+        self.try_rpc = try_rpc or tolerant(rpc)
         self.ctx = context(rpc("info"))
+        self.last_findings = None
 
     def check(self):
         actual = context(self.rpc("info"))
@@ -230,11 +251,32 @@ class Reader:
     def strict(self):
         return drc(self.call("pcb_Drc.check", True, False, True))
 
+    def netlist(self, fmt="EasyEDA", timeout_ms=180000, timeout=190):
+        """Bounded native netlist. Returns (text or None, state). Timeout, empty and error stay distinct."""
+        self.check()
+        reply = self.try_rpc("pcb_netlist", params={"format": fmt, "timeoutMs": timeout_ms}, timeout=timeout)
+        self.check()
+        if reply.get("timeout"):
+            return None, {"state": "transport_timeout", "error": reply.get("error")}
+        if not reply.get("ok"):
+            return None, {"state": "error", "error": reply.get("error")}
+        result = reply.get("result")
+        if not isinstance(result, dict) or result.get("state") not in NETLIST_STATES:
+            return None, {"state": "invalid", "error": "unrecognized pcb_netlist reply"}
+        if result.get("context") is not None and result["context"] != self.ctx:
+            raise ValueError("document changed during netlist read")
+        state = {k: result[k] for k in ("state", "elapsedMs", "error") if k in result}
+        if result["state"] != "complete":
+            return None, state
+        if not isinstance(result.get("text"), str) or not result["text"].strip():
+            return None, dict(state, state="invalid", error="complete netlist without text")
+        return result["text"], state
+
     def snapshot(self):
         raw = self.dump()
         shot = dict(raw=raw, context=self.ctx, drc=self.strict(),
-                    rules=self.optional("pcb_Drc.getCurrentRuleConfiguration"),
-                    netlist=self.optional("pcb_Net.getNetlist"), timestamp=time.time())
+                    rules=self.optional("pcb_Drc.getCurrentRuleConfiguration"), timestamp=time.time())
+        shot["netlist"], shot["netlistState"] = self.netlist()
         if self.dump() != raw:
             raise ValueError("board changed during snapshot")
         return shot
@@ -257,6 +299,7 @@ class Reader:
 
     def inspect(self, oid, net=None, history=None):
         report = self.strict()
+        self.last_findings = report["findings"]
         matches = [f for f in report["findings"] if oid in f.get("objs", [])]
         selected = self.optional("pcb_SelectControl.getAllSelectedPrimitives")
         if not isinstance(selected, list):
@@ -405,11 +448,12 @@ def apply_reviewed(plan, recovery, rpc):
             "steps": rows}
 
 
-def execute(args, http, rpc):
+def execute(args, http, rpc, try_rpc=None):
     if args.cmd == "doctor":
         return doctor(http, rpc, args.pcb, getattr(args, "expect_project", None))
     if args.cmd == "schematic-pins":
-        return schematic_pins(rpc, args.designator)
+        import schematic_reads
+        return schematic_reads.pins(rpc, args.designator)
     if args.cmd == "schematic-netlist":
         return schematic_netlist(rpc, args.format)
     if args.cmd in ("schematic-place", "schematic-wire", "schematic-rename"):
@@ -418,15 +462,30 @@ def execute(args, http, rpc):
         plan = read(args.plan)
         if plan.get("kind") == "schematic":
             return apply_reviewed(plan, args.recovery, rpc)
-    reader = Reader(rpc)
+        if plan.get("kind") == "sheet-edit":
+            import sheet_edit
+            return sheet_edit.apply(plan, args.recovery, rpc, getattr(args, "snapshot", None))
+    import pcb_inspect
+    reader = Reader(rpc, try_rpc)
     if args.cmd == "drc":
-        return reader.strict()
+        # outcome is the native DRC verdict; overall is the copper verification verdict.
+        result = reader.strict()
+        result["copper"] = pcb_inspect.copper_verification(None, result)
+        result["overall"] = result["copper"]["overall"]
+        return result
     if args.cmd in ("inspect-drc", "repair-plan"):
         history = None
         if args.backup:
             import epru
             history = epru.load_pcb(epru.read_text(args.backup), reader.ctx["pcb"], Path(args.backup).stat().st_mtime)
         result = reader.inspect(args.id, args.net, history)
+        findings = reader.last_findings if reader.last_findings is not None else result["findings"]
+        result["copper"] = pcb_inspect.copper_verification(None, {"outcome": result.get("outcome"),
+                                                                   "findings": findings})
+        result["overall"] = result["copper"]["overall"]
+        if result.get("query"):
+            result["query"]["classified"] = pcb_inspect.classify_regions(result["query"]["candidates"],
+                                                                         findings, history)
         if args.cmd == "repair-plan":
             result["automatic_edit"] = False
             result["target"] = args.id
@@ -443,8 +502,11 @@ def execute(args, http, rpc):
         return result
     if args.cmd == "snapshot":
         shot = reader.snapshot()
-        if damaged(shot["rules"]) or shot["drc"]["outcome"] == "incomplete" or not shot["rules"] or not shot["netlist"] or any(
-                meta["state"] != "complete" for meta in sections(shot["raw"])[1].values()):
+        shot["copper"] = pcb_inspect.copper_verification(shot["raw"], shot["drc"])
+        shot["overall"] = shot["copper"]["overall"]
+        if (damaged(shot["rules"]) or shot["drc"]["outcome"] == "incomplete" or not shot["rules"]
+                or shot["netlistState"]["state"] != "complete" or shot["overall"] == "incomplete"
+                or any(meta["state"] != "complete" for meta in sections(shot["raw"])[1].values())):
             shot["outcome"] = "incomplete"
         return shot
     if args.cmd == "verify":
