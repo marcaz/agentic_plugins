@@ -17,7 +17,7 @@
       "name": "eda-bridge",
       "source": "./eda-bridge",
       "description": "Live link to the EasyEDA Pro editor: read and edit PCB tracks, vias, arcs and pours from the command line, offline backup reader, stale-copper-net detection, and a local EasyEDA Pro extension API reference.",
-      "version": "0.1.0"
+      "version": "0.2.0"
     },
     {
       "name": "kicad-layout",

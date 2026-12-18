@@ -1,56 +1,54 @@
-# eda-bridge
+# EasyEDA Pro bridge
 
-A live link between the EasyEDA Pro editor and command-line tools. It reads and edits tracks, vias, arcs and pours on the open PCB, which the third-party easyeda-pro MCP cannot do. Standard-library Python only.
+The Python client and local server use only the standard library. The plugin and extension are both version 0.2.0. Their wire protocol is version 2. A separate EasyEDA MCP connection does not indicate FC Bridge availability.
 
-```
-EasyEDA Pro + fc_eda_bridge.eext  --ws://127.0.0.1:8776-->  server.py  <--http://127.0.0.1:8767--  eda_client.py
-```
+## Connect from Codex, Claude or a terminal
 
-The plugin adds the `easyeda-bridge` skill, which tells Claude how to connect, which commands exist, and where to look up API calls.
+Run the commands below from the eda-bridge source directory. In Codex, open the checkout or locate the installed plugin directory containing eda_client.py. In Claude Code, the plugin root is available as `CLAUDE_PLUGIN_ROOT`. The Claude marketplace commands are `/plugin marketplace add marcaz/agentic_plugins` and `/plugin install eda-bridge@agentic-plugins`. Direct use from the checkout needs no host registration.
 
-## Install
-```text
-/plugin marketplace add marcaz/agentic_plugins
-/plugin install eda-bridge@agentic-plugins
-```
+1. Start `python server.py`. Use a single bridge server. The server binds to loopback on HTTP 8767 and WebSocket 8776. Change the HTTP port with FC_BRIDGE_HTTP_PORT in both processes.
+2. In EasyEDA Pro, import **fc_eda_bridge.eext** under Advanced → Extension Manager. Enable **External interaction** after each import. Use **FC Bridge → Connect**.
+3. Open a disposable PCB and wait for it to load. Run `python eda_client.py doctor --pcb PCB_UUID`. Check the live document, editor and extension versions. The optional PCB UUID checks the expected board. `status` only shows the last handshake and connection state.
+4. Keep credentials, backups and JSON reports outside the source tree. Use UTF-8 for JSON files and Python lists for nested calls on Windows.
 
-## Setup (once)
-1. In EasyEDA Pro, go to Advanced → Extension Manager → Import and pick `fc_eda_bridge.eext`.
-2. In the extension's entry under Installed, turn on **External interaction**.
-3. Start the server and keep it running: `python server.py`. It writes a log to `server.log`.
-4. The extension connects on start-up and retries every 3 s, so the server can be restarted at any time. To connect by hand, use the menu **FC Bridge → Connect**.
+The server accepts local JSON clients. It rejects HTTP requests with an Origin header. WebSocket connections without an Origin are allowed. If the editor sends one, set FC_BRIDGE_WS_ORIGIN on the server to the exact trusted editor origin. There is no wildcard. Local processes can read board data. Only run this service on a trusted machine.
 
-To rebuild after changing `extension/`, run `python build_eext.py`, then import the new `.eext`. The uuid in `extension.json` must be exactly 32 lowercase letters or digits. The HTTP port can be changed with `FC_BRIDGE_HTTP_PORT`.
+## Diagnose a PCB
 
-## Use
-| Command | What it does |
+Prefix commands with `python eda_client.py`.
+
+| Command | Result |
 |---|---|
-| `python eda_client.py status` | Shows whether the extension is connected and which document is active |
-| `python eda_client.py retag OLD NEW [--apply]` | Moves all copper on net OLD to net NEW |
-| `python eda_client.py call <ns.fn> '[args]' [--yes]` | Raw API call. Calls that modify, create or delete need `--yes` |
-| `python eda_client.py repour [--net N] [--layer L] [--ids ...]` | Rebuilds copper pours. No filter: `rebuildAllCopperRegions`, the same as Shift+B (EasyEDA ≥ 4.1). With a filter: pour by pour (extension ≥ 0.1.5). |
-| `python eda_client.py api <ns>` / `api <ns>.get --id ID` | Lists the functions of a namespace, or the methods of one primitive |
-| `python eda_client.py dump [--out f]` | Saves the whole PCB (raw API data and the normalised model) |
+| `dump --out board.json` | Raw dump and normalized model with per-section coverage. Only complete reads can establish zero. |
+| `drc --json` | Strict verbose DRC leaves with original object pairs, category paths, units, positions and rule data. Exit 0 means clean, 1 means violations and 2 means incomplete. |
+| `inspect-drc --id ID [--net NET] [--backup backup.zip]` | Live object and selection evidence for both sides. A net query follows cursors and lists Region candidates. |
+| `repair-plan --dry-run --id ID [--net NET] [--backup backup.zip]` | Read-only guidance on unresolved evidence, affected pours and parent pads. This report cannot execute a deletion. |
+| `snapshot --out before.json` | Capture geometry, netlist, current rule configuration and strict DRC. An incomplete snapshot is still saved for diagnosis and exits 2. |
+| `verify --before before.json [--plan plan.json]` | Compare a fresh snapshot with the same project and PCB. Report changed IDs, added, resolved and persistent DRC issues and small via drift. With a plan, check actual retags and dependent fills against the reviewed scope. Netlist changes still need review. |
+| `api pcb_PrimitivePour` or `api pcb_PrimitivePour.get --id ID` | Inspect runtime methods. Only catalogued reads are available to `call` and `invoke`. |
 
-## Using it from a project
-Import `eda_client` and add project subcommands with `build_parser()`; see its docstring. `epru.py` reads EasyEDA's hourly project backups (offline, EasyEDA can be closed). `stale_nets.py` compares a board model with a schematic pin map and reports copper whose net no longer matches its pads:
+For Python wrappers, import `eda_client` and use `build_parser()`, `get_model()` or `rpc("call", path="pcb_Primitive.findPrimitives", args=[{"net": "GND"}])`. See [the API index](api_docs/INDEX.md) for the local type reference. Test capabilities in the installed editor.
 
-| Island touches | Verdict | What a wrapper should do |
-|---|---|---|
-| Pads of one net | `fixable` | Move it to that net with `apply_set_net` |
-| Pads of two or more nets | `short` | Report only; reroute by hand |
-| No pads | `floating` | Report only |
+### Evidence limits
 
-Example wrapper: `rp_fc_fable/tools/eda.py` (adds `stale` and `fix-stale` against the project's netlist export). It finds this folder through `EDA_BRIDGE_DIR` or a sibling `agentic_plugins/eda-bridge`.
+A missing legacy section is unknown. A failed read is an error. Truncated or damaged collections are partial. The current extension cannot establish complete teardrop coverage, so full verification remains incomplete even if strict DRC is clean. A generic Region alone cannot establish teardrop identity. Never apply a scale factor to DRC positions until checked against known geometry for that API and version.
 
-## API reference
-`api_docs/` is a local EasyEDA Pro extension API reference built from `@jlceda/pro-api-types` 0.4.30 (Apache-2.0, see `api_docs/raw/LICENSE`) plus summaries of the extension guide pages. Start with `api_docs/INDEX.md`. Rebuild with `python -I build_api_docs.py --dts <index.d.ts> [--copy-raw]`; hand-written notes go in `api_docs/INDEX_notes.md`.
+Use `get_model(True, project, pcb_uuid)` to read a historical backup. Multi-board files require a unique PCB UUID. Paths, references and timestamps can help explain stale geometry. A missing historical track alone cannot justify an edit. The stale net report is advisory. Shorts and floating islands require investigation.
 
-## Tests
-`python -m unittest discover -s tests`
+If an ID is unresolved, check the active document and selection again. With separate authorization, save and reopen a disposable copy, wait for readiness and query again. Reopening once made two previously hidden objects selectable. It does not establish a general fix. Never broaden selection, weaken rules, suppress a finding or insert a keepout to hide stale copper. Native deletion requires separate review and exact selection readback. Rebuild only affected pours and verify again after a separately authorized save and reopen.
 
-## Limits
-- The EasyEDA API is marked beta. Every edit is read back, and the net before and after is printed.
-- Teardrops have no API. After a net fix, rerun Tools → Teardrop in EasyEDA, then run DRC.
-- The offline backup is hourly; compare its time with your netlist export.
-- The menu's Status dialog may not reflect the live link. `eda_client.py status` is the reliable check.
+## Review and apply a plan
+
+Writes are disabled unless the client and server share a private FC_BRIDGE_TOKEN. For a local PowerShell session, set `$env:FC_BRIDGE_TOKEN = python -c "import secrets; print(secrets.token_urlsafe(32))"` before launching both processes from that environment. Keep the token out of command arguments and logs.
+
+1. Preserve a recent recoverable EasyEDA project backup ZIP containing the target PCB. Protect other unsaved work. The client checks the PCB UUID and hashes the ZIP. It cannot prove the backup contains the latest unsaved changes.
+2. Generate a plan with `retag OLD NEW --out plan.json` or `repour --ids ID1 ID2 --out plan.json`. Retag covers matching lines, arcs, vias and pours. It rebuilds retagged pours. List any additional affected pours with `--rebuild ID1 ID2`. Repour accepts `--net` and `--layer`. Without filters it lists every pour for review. An explicit empty ID list is rejected.
+3. Add `--selected` to require exact selection equality. Review the saved file, including the project, PCB, evidence, before states and every operation. Use new file names for each plan.
+4. Run `apply plan.json --recovery backup.zip`. The editor asks once for the listed operations. Cancel if anything differs. Each operation checks live context, lock, expected state and any required selection. Saving, reopening, rule changes and deletion are outside this command.
+5. On a partial failure, inspect completed, uncertain and unattempted steps. If the connection drops, the entire outstanding result may be unknown. Read back before planning recovery. Never retry a timed-out write automatically. Run strict DRC and compare snapshots. Verify pad connectivity and rules independently if data is incomplete.
+
+### Migration and release checks
+
+Older extensions can still supply supported reads. Older clients may still display false zeros and cannot issue unguarded writes through the updated server or extension. Replace old `--yes`, `--apply`, direct `set_net` and `apply_set_net` workflows with dry runs and reviewed plans.
+
+Run `python -B -m unittest discover -s tests` and `node --test tests/extension.test.js`. Node is only needed for simulated editor tests. Run `python build_eext.py` after updating both extension version strings. Preserve the existing UUID. Verify archive contents and fresh import on a disposable board before release. Check tab switches, reconnects, changed selections, recovery, fill readback, net connectivity and strict DRC after reopening. Keep private captures out of source control.

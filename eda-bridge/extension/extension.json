@@ -3,7 +3,7 @@
   "uuid": "fcedabridge000000000000000000001",
   "displayName": "FC EDA Bridge",
   "description": "Local WebSocket RPC bridge (ws://127.0.0.1:8776) for the rp_fc_fable project tools.",
-  "version": "0.1.7",
+  "version": "0.2.0",
   "publisher": "rp_fc_fable",
   "engines": { "eda": "^2.3.0" },
   "license": "MIT",

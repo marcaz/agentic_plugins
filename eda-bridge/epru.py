@@ -25,7 +25,10 @@ def newest_backup(project=None):
 
 def read_text(zip_path):
     with zipfile.ZipFile(zip_path) as z:
-        name = next(n for n in z.namelist() if n.endswith(".epru"))
+        projects = [n for n in z.namelist() if n.lower().endswith(".epru")]
+        if len(projects) != 1:
+            raise ValueError("expected one .epru file in backup")
+        name = projects[0]
         return z.read(name).decode("utf-8")
 
 
@@ -75,14 +78,18 @@ def _pad_size(pad):
     return w, h
 
 
-def load_pcb(text):
+def load_pcb(text, pcb_uuid=None, source_time=None):
     """Extract the PCB board model: copper items, pads, nets."""
     docs = parse_docs(text)
-    pcb = next(d for d in docs if d["type"] == "PCB")
+    boards = [d for d in docs if d["type"] == "PCB" and (pcb_uuid is None or d["uuid"] == pcb_uuid)]
+    if len(boards) != 1 or not boards[0]["uuid"]:
+        raise ValueError("Expected one PCB. Supply a unique PCB UUID.")
+    pcb = boards[0]
     footprints = {d["uuid"]: _footprint_pads(d) for d in docs if d["type"] == "FOOTPRINT"}
 
     comps, attrs = {}, {}
     model = {"lines": [], "arcs": [], "vias": [], "teardrops": [], "pours": [], "pads": [], "nets": []}
+    model["source"] = {"kind": "historical", "pcb": pcb["uuid"], "timestamp": source_time}
     pad_net = {}
     for head, body in pcb["records"]:
         t = head["type"]
@@ -108,13 +115,13 @@ def load_pcb(text):
                                   "y": body["centerY"], "diameter": body.get("viaDiameter") or 0})
         elif t == "TEARDROP" and body:
             model["teardrops"].append({"id": head["id"], "net": body.get("netName") or "",
-                                       "layer": body.get("layerId"), "refs": body.get("refs") or []})
+                                       "layer": body.get("layerId"), "path": body.get("path"), "refs": body.get("refs") or []})
         elif t == "POUR" and body:
             model["pours"].append({"id": head["id"], "net": body.get("netName") or "", "layer": body.get("layerId"),
                                    "name": body.get("name")})
         elif t == "PAD" and body:  # free pads on the board
             w, h = _pad_size(body)
-            model["pads"].append({"des": None, "num": body.get("num"), "net": body.get("netName") or "",
+            model["pads"].append({"id": head["id"], "des": None, "num": body.get("num"), "net": body.get("netName") or "",
                                   "x": body["centerX"], "y": body["centerY"], "w": w, "h": h,
                                   "angle": body.get("padAngle") or 0, "layer": body.get("layerId")})
 
@@ -135,6 +142,6 @@ def load_pcb(text):
         pa = pad.get("padAngle") or 0
         if comp.get("layerId") == 2:
             pa = -pa
-        model["pads"].append({"des": a.get("Designator"), "num": num, "net": net, "x": x, "y": y,
+        model["pads"].append({"component_id": cid, "id": fpid, "des": a.get("Designator"), "num": num, "net": net, "x": x, "y": y,
                               "w": w, "h": h, "angle": pa + (comp.get("angle") or 0), "layer": layer})
     return model

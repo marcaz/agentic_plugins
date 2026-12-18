@@ -9,30 +9,21 @@ description: Read and edit a live EasyEDA Pro PCB (tracks, vias, arcs, pours, ne
 EasyEDA Pro + fc_eda_bridge.eext  --ws://127.0.0.1:8776-->  server.py  <--http://127.0.0.1:8767--  eda_client.py
 ```
 
-All paths below are relative to the plugin root, `${CLAUDE_PLUGIN_ROOT}`. A project may have its own wrapper around `eda_client.py` (for example `tools/eda.py` with extra netlist checks); if the project's CLAUDE.md names one, use it instead.
+Work from the plugin directory containing eda_client.py in Codex, Claude or a source checkout. Read [setup and migration](../../README.md) for authentication and installation. Preserve user projects and installed registrations.
 
-## Connect
-1. Start the server in the background and keep it running: `python "${CLAUDE_PLUGIN_ROOT}/server.py"`. It logs to `server.log` beside it.
-2. `python "${CLAUDE_PLUGIN_ROOT}/eda_client.py" status` must show `"connected": true`.
-3. Not connected: ask the user to check that the extension is imported (Advanced → Extension Manager → Import `fc_eda_bridge.eext`), that **External interaction** is on for it (it resets after each import), and to use the menu **FC Bridge → Connect**. Trust `status`, not the extension's Status dialog.
+## Check the live target
+1. Run `python server.py` from the plugin root. Import the extension only with authorization. Re-enable External interaction after import and use FC Bridge → Connect.
+2. Run `python eda_client.py doctor --pcb PCB_UUID`. Check the live project, PCB, session and version. Status reports the handshake. Independent MCP status cannot confirm this connection.
+3. Use UTF-8 for project JSON. In Python pass nested calls as lists, for example `rpc("call", path="pcb_Primitive.findPrimitives", args=[{"net": "GND"}])`.
 
-## Commands (`eda_client.py`)
-| Command | What it does |
-|---|---|
-| `status` | Link state and the active document |
-| `call <ns.fn> '[json args]' [--yes]` | Raw API call. Names ending in modify/create/delete need `--yes` |
-| `api <ns>` / `api <ns>.get --id ID` | Functions of a namespace live in the editor, or methods of one primitive |
-| `dump [--out f]` | Whole PCB: raw API data plus a normalised model |
-| `retag OLD NEW [--apply]` | Moves all copper on net OLD to NEW. Dry run unless `--apply` |
-| `repour [--net N] [--layer L] [--ids ...]` | Rebuilds pours. No filter = `rebuildAllCopperRegions`, same as Shift+B |
+## Inspect and verify
+- Use `dump --out board.json` and check coverage. Unknown, partial or failed collections cannot establish zero. Keep independent read-only checks available.
+- Use `drc --json`, `inspect-drc --id ID --net NET` and `repair-plan --dry-run --id ID --backup backup.zip`. A generic Region or a missing historical track cannot establish a stale teardrop. Check both live objects, parent pads, fill versus pour and exact selection. Historical backup paths and timestamps are supporting evidence only.
+- An authorized save and reopen of a disposable copy once made unresolved IDs selectable. Wait for readiness and repeat the query. Never assume a reload fixes copper. Never automate deletion or broaden the selection. Native UI changes require separate authorization and readback.
+- Capture `snapshot --out before.json` and compare with `verify --before before.json`. Check intended connectivity, rules, unchanged geometry and strict DRC after rebuilding approved fills and again after an authorized save and reopen. Report incomplete verification even when DRC is clean.
 
-Python helpers for project scripts: `rpc`, `require_connected`, `live_model`, `get_model(offline, project)`, `apply_set_net`, `build_parser`. `epru.py` reads EasyEDA's hourly project backups (`~/Documents/EasyEDA-Pro/online-projects-backup`) so checks can run with EasyEDA closed. `stale_nets.py` finds copper whose net no longer matches its pads, given a board model and a schematic pin map; islands come out `fixable` (pads of one net), `short` (several nets, never auto-fixed) or `floating`.
-
-## Edit safety
-- Every change to the board needs the user's yes for that change: show the dry run first.
-- Each edit is read back and its before/after printed. Ctrl+Z in EasyEDA undoes it.
-- Teardrops have no API: after net fixes the user reruns Tools → Teardrop, then DRC.
-- Repour after moving parts or vias, before DRC.
+## Changes
+Use `retag OLD NEW --out plan.json` or `repour --ids ID ... --out plan.json` for dry runs. Add `--selected` for selection-based edits. List extra dependent pours with retag's `--rebuild`. Check every before state and exact net name. Preserve a matching recovery ZIP. Use `apply plan.json --recovery backup.zip` only for the reviewed scope. One editor approval covers those operations. Stop after any unexpected result or disconnect. Read back before planning recovery. Never retry a timed-out write automatically. Raw writes and unknown methods are blocked.
 
 ## API reference
 Before any new call, look it up in `api_docs/` (built from `@jlceda/pro-api-types` 0.4.30, Apache-2.0):
@@ -41,7 +32,7 @@ Before any new call, look it up in `api_docs/` (built from `@jlceda/pro-api-type
 - The live editor can be newer than the type package: confirm with `eda_client.py api <namespace>`.
 - Rebuild after a package update: `python -I build_api_docs.py --dts <index.d.ts> --copy-raw`.
 
-Settled facts: PCB coordinates are mil in the data-origin frame; pour-fill coordinates come back in units of 10 mil; layers Top 1, Bottom 2, Inner1 15, Inner2 16, Multi 12; region rule NO_POURS = 7.
+Check coordinate scales against known geometry per API and version before navigation. Common layer IDs include Top 1, Bottom 2, Inner1 15, Inner2 16, Multi 12; region rule NO_POURS = 7.
 
 ## Changing the extension
-Edit `extension/`, bump `version` in `extension/extension.json`, run `python build_eext.py`, and have the user import the new `.eext` and turn External interaction on again. The uuid must stay exactly 32 lowercase letters or digits.
+Edit `extension/`, bump `version` in `extension/extension.json`, run `python build_eext.py`, and have the user import the new `.eext` and turn External interaction on again. Preserve the existing UUID and match the JavaScript version to the manifest.

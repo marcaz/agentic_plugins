@@ -3,7 +3,24 @@
 // Connects to the local server tools/eda_bridge/server.py at ws://127.0.0.1:8776 and runs
 // generic RPC calls against the `eda` API. Reconnects by itself whenever the link is down.
 var edaEsbuildExportName = (() => {
-  const VERSION = "0.1.7";
+  const VERSION = "0.2.0";
+  // Server reads this JSON catalog too. Only apply_plan can execute writes.
+  const POLICY = {
+    "read": ["ping", "info", "dump_pcb", "list_api", "call", "invoke"],
+    "geometry": ["apply_plan", "set_net", "repour", "modify", "create", "delete", "rebuildCopperRegion"],
+    "selection": ["select", "clearSelected", "selectNet", "setSelectedPrimitives"],
+    "lifecycle": ["save", "saveDocument", "openDocument", "closeDocument"],
+    "rules": ["saveRuleConfiguration", "overwriteCurrentRuleConfiguration", "overwriteNetRules"],
+    "paths": ["pcb_Drc.check", "pcb_Drc.getCurrentRuleConfiguration", "pcb_Net.getNetlist",
+      "pcb_Net.getAllNetsName", "pcb_Net.getAllNets", "pcb_Net.getAllPrimitivesByNet",
+      "pcb_SelectControl.getSelectedPrimitives", "pcb_SelectControl.getAllSelectedPrimitives",
+      "pcb_SelectControl.getAllSelectedPrimitives_PrimitiveId", "pcb_Primitive.findPrimitives",
+      "pcb_Primitive.getPrimitiveByPrimitiveId", "pcb_Primitive.getPrimitiveTypeByPrimitiveId",
+      "pcb_Primitive.getPrimitivesByPrimitiveId", "pcb_PrimitiveComponent.getAllPinsByPrimitiveId",
+      "dmt_SelectControl.getCurrentDocumentInfo", "sys_Environment.getEditorCurrentVersion"],
+    "getter": "^pcb_Primitive[A-Za-z]+[.](get|getAll|getAllPrimitiveId)$",
+    "instance": "^(getState_[A-Za-z0-9_]+|getCopperRegion|isAsync)$"
+  };
   const WS_ID = "fc-eda-bridge";
   const URI = "ws://127.0.0.1:8776";
   const RETRY_MS = 3000;        // retry interval while down
@@ -36,12 +53,12 @@ var edaEsbuildExportName = (() => {
         if (seen[k] || !k.startsWith("getState_")) continue;
         seen[k] = 1;
         if (typeof v[k] === "function" && v[k].length === 0) {
-          try { out[k.slice(9)] = plain(v[k](), depth + 1); getters++; } catch (e) {}
+          try { out[k.slice(9)] = plain(v[k](), depth + 1); getters++; } catch (e) { out.__error = errText(e); }
         }
       }
       proto = Object.getPrototypeOf(proto);
     }
-    if (getters) return out;
+    if (getters || out.__error) return out;
     for (const k of Object.keys(v)) {
       const x = v[k];
       if (typeof x !== "function") out[k] = plain(x, depth + 1);
@@ -51,7 +68,9 @@ var edaEsbuildExportName = (() => {
 
   // ---------- operations ----------
   function resolve(path) {
-    const [ns, fn] = String(path).split(".");
+    if (typeof path !== "string" || (!POLICY.paths.includes(path) && !new RegExp(POLICY.getter).test(path)))
+      throw new Error("unsupported or unsafe call");
+    const [ns, fn] = path.split(".");
     if (!ns || !fn || !ALLOWED.some((r) => r.test(ns))) throw new Error("path not allowed: " + path);
     const obj = api()[ns];
     if (!obj || typeof obj[fn] !== "function") throw new Error("no such API: " + path);
@@ -69,7 +88,7 @@ var edaEsbuildExportName = (() => {
         if (v === undefined || v === null) throw new Error(a.$call + " returned nothing (invalid input?)");
         return v;
       }
-      const o = {};
+      const o = Object.create(null);
       for (const k of Object.keys(a)) o[k] = await resolveValue(a[k]);
       return o;
     }
@@ -101,13 +120,15 @@ var edaEsbuildExportName = (() => {
     out.arcs = plain(await safe(() => e.pcb_PrimitiveArc.getAll()));
     out.vias = plain(await safe(() => e.pcb_PrimitiveVia.getAll()));
     out.pours = plain(await safe(() => e.pcb_PrimitivePour.getAll()));
+    out.fills = plain(await safe(() => e.pcb_PrimitivePoured.getAll()));
     out.freePads = plain(await safe(() => e.pcb_PrimitivePad.getAll()));
     out.nets = plain(await safe(() => e.pcb_Net.getAllNetsName()));
-    const comps = (await safe(() => e.pcb_PrimitiveComponent.getAll())) || [];
+    const comps = await safe(() => e.pcb_PrimitiveComponent.getAll());
     out.components = [];
     if (Array.isArray(comps)) {
       for (const c of comps) {
         const pc = plain(c);
+        if (!pc || !pc.PrimitiveId) { out.components.push({__error:"invalid component"}); continue; }
         const id = pc.PrimitiveId;
         pc.pads = plain(await safe(() => e.pcb_PrimitiveComponent.getAllPinsByPrimitiveId(id)));
         out.components.push(pc);
@@ -115,70 +136,141 @@ var edaEsbuildExportName = (() => {
     } else {
       out.components = plain(comps);
     }
+    out.coverage = {};
+    for (const key of ["lines","arcs","vias","pours","fills","freePads","nets","components"]) {
+      const rows = out[key];
+      const bad = invalid(rows) || (Array.isArray(rows) && rows.some(r =>
+        key === "nets" ? typeof r !== "string" : !r || !r.PrimitiveId ||
+        (key === "components" && !Array.isArray(r.pads))));
+      out.coverage[key] = {state: !Array.isArray(rows) ? "error" : bad ? "partial" : "complete"};
+      if (!Array.isArray(rows)) {
+        out.coverage[key].reason = rows && rows.__error || "invalid section";
+        out[key] = [];
+      }
+    }
+    out.teardrops = [];
+    out.coverage.teardrops = {state:"unknown", reason:"no verified typed enumeration"};
     return out;
   }
 
-  // set_net: {net, lines:[], arcs:[], vias:[], pours:[]} -> before/after per id
-  async function setNet(p) {
-    const e = api();
-    const kinds = { lines: e.pcb_PrimitiveLine, arcs: e.pcb_PrimitiveArc, vias: e.pcb_PrimitiveVia, pours: e.pcb_PrimitivePour };
-    const report = [];
-    for (const kind of Object.keys(kinds)) {
-      const cls = kinds[kind];
-      for (const id of p[kind] || []) {
-        const row = { kind, id };
-        try {
-          const before = plain(await cls.get(id));
-          row.before = before && (Array.isArray(before) ? before[0] : before);
-          row.before = row.before ? row.before.Net : undefined;
-          await cls.modify(id, { net: p.net });
-          const after = plain(await cls.get(id));
-          row.after = after && (Array.isArray(after) ? after[0] : after);
-          row.after = row.after ? row.after.Net : undefined;
-          row.ok = row.after === p.net;
-        } catch (err) {
-          row.ok = false;
-          row.error = String((err && err.message) || err);
-        }
-        report.push(row);
-      }
-    }
-    return report;
+  function invalid(x) {
+    return x === "[depth]" || (x && typeof x === "object" &&
+      ("__error" in x || Object.values(x).some(invalid)));
   }
 
   function one(x) { return Array.isArray(x) ? x[0] : x; }
 
-  // repour: {ids?: [...], net?, layer?} -> rebuild matching pours (all when no filter), in pour order.
-  // Uses IPCB_PrimitivePour.rebuildCopperRegion() (beta; the docs warn it can throw on API-created pours).
-  async function repour(p) {
+  async function context() {
     const e = api();
-    let pours = (await e.pcb_PrimitivePour.getAll()) || [];
-    const want = (x) => {
-      const s = plain(x);
-      if (p.ids && p.ids.length && p.ids.indexOf(s.PrimitiveId) < 0) return false;
-      if (p.net && s.Net !== p.net) return false;
-      if (p.layer !== undefined && s.Layer !== p.layer) return false;
-      return true;
-    };
-    pours = pours.filter(want);
-    pours.sort((a, b) => ((plain(a).PourPriority || plain(a).Order || 0) - (plain(b).PourPriority || plain(b).Order || 0)));
-    const report = [];
-    for (const pour of pours) {
-      const s = plain(pour);
-      const row = { id: s.PrimitiveId, net: s.Net, layer: s.Layer, name: s.PourName };
-      const t0 = Date.now();
+    const project = await safe(() => e.dmt_Project.getCurrentProjectInfo());
+    const doc = plain(await safe(() => e.dmt_SelectControl.getCurrentDocumentInfo()));
+    const parent = doc && doc.parentProjectUuid;
+    const projectId = project && project.uuid;
+    return {project:parent && projectId && parent !== projectId ? null : parent || projectId,
+      pcb:doc && doc.uuid, type:doc && doc.documentType, tab:doc && doc.tabId, session:st.session};
+  }
+
+  async function check(expected, deadline) {
+    const actual = await context();
+    if (!actual.project || !actual.pcb || actual.type !== 3 || !actual.session ||
+        st.phase !== "up" || !equal(JSON.parse(JSON.stringify(actual)),expected) ||
+        Date.now() >= deadline) throw new Error("expired or changed context: " + JSON.stringify(actual));
+  }
+
+  const classes = {lines:"pcb_PrimitiveLine", vias:"pcb_PrimitiveVia", arcs:"pcb_PrimitiveArc", pours:"pcb_PrimitivePour"};
+  async function target(step) {
+    const cls = api()[classes[step.kind]];
+    const obj = await cls.get(step.id);
+    const state = obj && JSON.parse(JSON.stringify(plain(obj)));
+    if (!state || state.PrimitiveId !== step.id || state.PrimitiveLock !== false ||
+        invalid(state) || !equal(state, step.before)) throw new Error("locked, missing or changed target");
+    return {cls, obj};
+  }
+
+  function equal(a,b) {
+    if (a === b) return true;
+    return !!a && !!b && typeof a === "object" && typeof b === "object" &&
+      Array.isArray(a) === Array.isArray(b) && Object.keys(a).length === Object.keys(b).length &&
+      Object.keys(a).every(k => Object.prototype.hasOwnProperty.call(b,k) && equal(a[k],b[k]));
+  }
+
+  async function selection(ids) {
+    if (ids === undefined) return;
+    const control = api().pcb_SelectControl;
+    const rows = control.getAllSelectedPrimitives_PrimitiveId ?
+      await control.getAllSelectedPrimitives_PrimitiveId() :
+      plain(await control.getSelectedPrimitives()).map(x => x.PrimitiveId);
+    if (!Array.isArray(ids) || !ids.length || new Set(ids).size !== ids.length ||
+        !Array.isArray(rows) || !equal(rows.slice().sort(), ids.slice().sort()))
+      throw new Error("selection changed");
+  }
+
+  async function applyPlan(plan, deadline) {
+    const {steps, expected, selected} = plan;
+    if (!plan.recovery || typeof plan.recovery.file !== "string" ||
+        !/^[a-f0-9]{64}$/.test(plan.recovery.sha256)) throw new Error("invalid recovery reference");
+    if (!Array.isArray(steps) || !steps.length || !plan.recovery || !Number.isFinite(deadline))
+      throw new Error("missing scope or recovery point");
+    await check(expected, deadline);
+    const ids = new Set();
+    const preview = [];
+    for (const step of steps) {
+      if (!Object.prototype.hasOwnProperty.call(classes,step.kind) || typeof step.id !== "string" || !step.id ||
+          !["retag","repour"].includes(step.action) || ids.has(step.action + ":" + step.id) ||
+          (step.action === "repour" ? step.kind !== "pours" : typeof step.net !== "string" || !step.net))
+        throw new Error("invalid plan step");
+      ids.add(step.action + ":" + step.id);
+      preview.push([step.action,step.kind,step.id,step.before.Net,step.net,step.before.Layer]);
+    }
+    if (selected && !equal([...new Set(steps.map(s=>s.id))].sort(),selected.slice().sort()))
+      throw new Error("selection outside plan");
+    await selection(selected);
+    const prompt = JSON.stringify({expected, recovery:plan.recovery, evidence:plan.evidence,
+      columns:["action","kind","id","old net","new net","layer"], operations:preview},null,1);
+    const confirmed = await new Promise(resolve => {
+      const timer = setTimeout(() => resolve(false), Math.max(0,deadline-Date.now()));
+      api().sys_Dialog.showConfirmationMessage(prompt, "Review FC Bridge changes", "Apply once", "Cancel",
+        answer => {clearTimeout(timer); resolve(answer);});
+    });
+    if (confirmed !== true) throw new Error("not approved");
+    // Validate all initial targets before changing any. A pour may be retagged first.
+    const checked = new Set();
+    for (const step of steps) {
+      if (!checked.has(step.id)) await target(step);
+      checked.add(step.id);
+    }
+    await selection(selected);
+    await check(expected,deadline);
+    const report = steps.map(({action,kind,id}) => ({action,kind,id,status:"unattempted"}));
+    for (let i=0; i<steps.length; i++) {
+      const step = steps[i], row = report[i];
       try {
-        if (typeof pour.rebuildCopperRegion !== "function") throw new Error("rebuildCopperRegion not available");
-        const fill = await pour.rebuildCopperRegion();
-        const f = plain(fill);
-        row.ok = true;
-        row.fills = f && f.PourFills ? f.PourFills.length : (fill ? 1 : 0);
-      } catch (err) {
-        row.ok = false;
-        row.error = String((err && err.message) || err);
+        await check(expected,deadline);
+        const {cls,obj} = await target(step);
+        await selection(selected);
+        await check(expected,deadline);
+        row.status = "uncertain";
+        if (step.action === "retag") {
+          await cls.modify(step.id,{net:step.net});
+          await check(expected,deadline);
+          const after = plain(await cls.get(step.id));
+          if (!after || after.PrimitiveId !== step.id || after.Net !== step.net)
+            throw new Error("net readback failed");
+          row.after = after.Net;
+        } else {
+          const fill = await obj.rebuildCopperRegion();
+          if (!fill) throw new Error("fill not confirmed");
+          await check(expected,deadline);
+          const readback = plain(await obj.getCopperRegion());
+          if (!readback || readback.PourPrimitiveId !== step.id || invalid(readback))
+            throw new Error("fill readback failed");
+        }
+        await check(expected,deadline);
+        row.status = "completed";
+      } catch (e) {
+        row.error = errText(e);
+        break;
       }
-      row.ms = Date.now() - t0;
-      report.push(row);
     }
     return report;
   }
@@ -187,7 +279,7 @@ var edaEsbuildExportName = (() => {
   async function invoke(p) {
     const obj = one(await resolve(p.get)([p.id]));
     if (!obj) throw new Error("no primitive " + p.id + " via " + p.get);
-    if (!/^(get|set|is|rebuild|to|done|getState_|setState_)/.test(String(p.method)) || typeof obj[p.method] !== "function")
+    if (typeof p.method !== "string" || !new RegExp(POLICY.instance).test(p.method) || typeof obj[p.method] !== "function")
       throw new Error("method not allowed or missing: " + p.method);
     return plain(await obj[p.method].apply(obj, await resolveArgs(p.args)));
   }
@@ -212,7 +304,7 @@ var edaEsbuildExportName = (() => {
   async function info() {
     const e = api();
     return {
-      extension: VERSION,
+      extension: VERSION, protocol: 2, context: await context(),
       editor: await safe(() => e.sys_Environment.getEditorCurrentVersion()),
       doc: plain(await safe(() => e.dmt_SelectControl.getCurrentDocumentInfo())),
     };
@@ -221,9 +313,17 @@ var edaEsbuildExportName = (() => {
   async function handle(msg) {
     if (msg.op === "ping") return "pong";
     if (msg.op === "info") return info();
-    if (msg.op === "dump_pcb") return dumpPcb();
-    if (msg.op === "set_net") return setNet(msg.params || {});
-    if (msg.op === "repour") return repour(msg.params || {});
+    if (msg.op === "dump_pcb") {
+      const before = await context();
+      const raw = await dumpPcb();
+      if (!equal(before,await context())) throw new Error("document changed during dump");
+      return {...raw, context:before};
+    }
+    if (msg.op === "apply_plan") {
+      if (st.busy) throw new Error("plan in progress");
+      st.busy = true;
+      try { return await applyPlan(msg.params, msg.deadline); } finally { st.busy = false; }
+    }
     if (msg.op === "invoke") return invoke(msg.params || {});
     if (msg.op === "list_api") return listApi(msg.params || {});
     if (msg.op === "call") return plain(await resolve(msg.path)(await resolveArgs(msg.args)));
@@ -239,14 +339,17 @@ var edaEsbuildExportName = (() => {
     try { msg = JSON.parse(event.data); } catch (e) { return; }
     if (msg.kind === "ping") { try { send({ kind: "pong" }); } catch (e) { markDown("send failed: " + e); } return; }
     if (msg.kind !== "req") return;
+    const session = st.session;
     let reply;
     try { reply = { kind: "res", id: msg.id, ok: true, result: await handle(msg) }; }
     catch (err) { reply = { kind: "res", id: msg.id, ok: false, error: errText(err) }; }
+    if (session !== st.session) return;
     try { send(reply); } catch (e) { markDown("send failed: " + e); }
   }
 
   function markDown(why) {
     if (st.phase === "down") return;
+    st.session = null;
     st.phase = "down";
     st.lastError = why;
     log("link down: " + why);
@@ -256,16 +359,25 @@ var edaEsbuildExportName = (() => {
   function open() {
     if (st.phase === "connecting" || st.phase === "up") return;
     st.phase = "connecting";
+    const generation = st.generation = (st.generation || 0) + 1;
     try { api().sys_WebSocket.close(WS_ID); } catch (e) {}
     clearTimeout(st.openTimer);
     st.openTimer = setTimeout(() => { if (st.phase === "connecting") markDown("open timeout"); }, OPEN_TIMEOUT_MS);
     try {
-      api().sys_WebSocket.register(WS_ID, URI, onMessage, async () => {
+      api().sys_WebSocket.register(WS_ID, URI, event => {
+        if (generation === st.generation && st.phase === "up") return onMessage(event);
+      }, async () => {
+        if (generation !== st.generation || st.phase !== "connecting") return;
         clearTimeout(st.openTimer);
         st.phase = "up";
         st.lastRx = Date.now();
         st.connects++;
-        try { send({ kind: "hello", version: VERSION, info: await info() }); } catch (e) { markDown("hello failed: " + e); }
+        st.session = Date.now().toString(36) + "-" + st.connects;
+        try {
+          const hello = await info();
+          if (generation === st.generation && st.phase === "up")
+            send({kind:"hello", version:VERSION, info:hello});
+        } catch (e) { markDown("hello failed: " + e); }
       });
     } catch (e) {
       clearTimeout(st.openTimer);
@@ -284,6 +396,7 @@ var edaEsbuildExportName = (() => {
   }
 
   function connect() {
+    st.session = null;
     st.phase = "down";
     activate();
   }

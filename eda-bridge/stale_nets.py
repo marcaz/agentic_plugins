@@ -115,6 +115,9 @@ def find_stale(model, sch_pins):
             if item["net"]:
                 copper[item["net"]][kind].append(item)
 
+    incomplete = [k for k, v in model.get("coverage", {}).items() if v["state"] != "complete"]
+    if model.get("source", {}).get("kind") == "historical":
+        incomplete.append("historical data requires live confirmation")
     stale, renamed = [], []
     for net, items in sorted(copper.items()):
         if net in sch_nets and net in pad_nets:
@@ -138,10 +141,10 @@ def find_stale(model, sch_pins):
                             touched[p["net"]].append(f'{p["des"] or "pad"}.{p["num"]}')
             ids = {"lines": sorted(k[1] for k in isl if k[0] == "L"), "vias": sorted(k[1] for k in isl if k[0] == "V")}
             ids_set = set(ids["lines"]) | set(ids["vias"])
-            tds = sorted(t["id"] for t in items["teardrops"] if ids_set & set(t["refs"]))
+            tds = sorted(t["id"] for t in items["teardrops"] if ids_set & {ref for ref in t.get("refs", []) if isinstance(ref, str)})
             nets_touched = {n: sorted(set(v)) for n, v in touched.items()}
             if len(nets_touched) == 1:
-                status, target = "fixable", next(iter(nets_touched))
+                status, target = ("unverified", None) if incomplete else ("fixable", next(iter(nets_touched)))
             elif not nets_touched:
                 status, target = "floating", None
             else:
@@ -159,12 +162,14 @@ def find_stale(model, sch_pins):
 
     used = set(copper) | pad_nets
     empty = sorted(n for n in model.get("nets", []) if n and n not in used and n not in sch_nets)
-    return {"pad_mismatches": pad_mismatches(model, sch_pins), "stale": stale, "empty_nets": empty,
+    return {"incomplete": incomplete, "pad_mismatches": pad_mismatches(model, sch_pins), "stale": stale, "empty_nets": empty,
             "newer_than_netlist": renamed}
 
 
 def format_report(rep, source=""):
     out = []
+    if rep.get("incomplete"):
+        out.append("INCOMPLETE: " + ", ".join(rep["incomplete"]))
     if source:
         out.append(f"Source: {source}")
     pm = rep["pad_mismatches"]
@@ -176,18 +181,19 @@ def format_report(rep, source=""):
         out.append(f"  {s['net']} ({s['reason']})")
         for i, isl in enumerate(s["islands"], 1):
             touch = ", ".join(f"{n} [{' '.join(p)}]" for n, p in isl["touches"].items()) or "no pads"
+            count = "unknown" if rep.get("incomplete") else len(isl["teardrops"])
             fix = f"-> {isl['target']}" if isl["target"] else f"-> {isl['status'].upper()}, manual"
             out.append(f"    island {i}: {len(isl['lines'])} tracks, {len(isl['vias'])} vias, "
-                       f"{len(isl['teardrops'])} teardrops; touches {touch} {fix}")
+                       f"{count} teardrops; touches {touch} {fix}")
         if s["pours"]:
             out.append(f"    pours on this net: {len(s['pours'])} -> change pour net by hand or `retag`")
         if s.get("arcs"):
             out.append(f"    arcs on this net: {len(s['arcs'])} (not islanded; included by `retag`)")
-    if rep["empty_nets"]:
+    if rep["empty_nets"] and not rep.get("incomplete"):
         out.append(f"Empty nets (harmless): {', '.join(rep['empty_nets'])}")
     if rep.get("newer_than_netlist"):
         out.append("Net names on the PCB that the netlist export does not have yet (copper and pads agree; "
                    f"re-export the schematic netlist): {', '.join(rep['newer_than_netlist'])}")
-    if not pm and not rep["stale"]:
+    if not pm and not rep["stale"] and not rep.get("incomplete"):
         out.append("CLEAN")
     return "\n".join(out)

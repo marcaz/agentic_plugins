@@ -7,6 +7,7 @@
 
 Run (keep it running):  python server.py   (from the eda-bridge plugin folder)
 """
+from policy import classify
 import base64
 import hashlib
 import json
@@ -56,6 +57,9 @@ def ws_handshake(sock):
         if ":" in line:
             k, v = line.split(":", 1)
             headers[k.strip().lower()] = v.strip()
+    origin = headers.get("origin")
+    if origin and origin != os.environ.get("FC_BRIDGE_WS_ORIGIN"):
+        raise ConnectionError("unexpected WebSocket Origin")
     key = headers.get("sec-websocket-key")
     if not key:
         raise ConnectionError("not a websocket request")
@@ -114,10 +118,12 @@ class Bridge:
         self.last_rx = None
         self.pending = {}  # id -> [Event, reply]
         self.next_id = 1
+        self.sending = threading.Lock()
 
     def attach(self, sock):
         with self.lock:
             old = self.sock
+            self.cancel_pending()
             self.sock, self.hello, self.connected_at, self.last_rx = sock, None, time.time(), time.time()
         if old:
             try:
@@ -129,26 +135,43 @@ class Bridge:
         with self.lock:
             if self.sock is sock:
                 self.sock = None
-                for ev, box in self.pending.values():
-                    box.append({"ok": False, "error": "extension disconnected"})
-                    ev.set()
-                self.pending.clear()
+                self.cancel_pending()
+
+    def cancel_pending(self):
+        for ev, box in self.pending.values():
+            box.append({"ok": False, "error": "connection changed, effects unknown"})
+            ev.set()
+        self.pending.clear()
 
     def send(self, obj):
         with self.lock:
             s = self.sock
         if not s:
             raise ConnectionError("extension not connected")
-        ws_send(s, json.dumps(obj))
+        with self.sending:
+            ws_send(s, json.dumps(obj))
 
     def rpc(self, req, timeout):
+        category = classify(req)
         with self.lock:
+            sock = self.sock
+            if req.get("op") == "apply_plan":
+                hello = (self.hello or {}).get("info", {})
+                expected = req["params"]["expected"]
+                if hello.get("protocol") != 2 or expected.get("session") != hello["context"].get("session"):
+                    return {"ok": False, "error": "stale session or unsupported extension"}
+                req = dict(req, deadline=int((time.time() + timeout) * 1000))
+            elif category != "read":
+                return {"ok": False, "error": "blocked " + category + " operation, use a reviewed plan"}
+            if not sock:
+                raise ConnectionError("extension not connected")
             rid = self.next_id
             self.next_id += 1
             ev, box = threading.Event(), []
             self.pending[rid] = (ev, box)
         try:
-            self.send(dict(req, kind="req", id=rid))
+            with self.sending:
+                ws_send(sock, json.dumps(dict(req, kind="req", id=rid)))
             if not ev.wait(timeout):
                 return {"ok": False, "error": f"timeout after {timeout}s"}
             return box[0]
@@ -156,19 +179,18 @@ class Bridge:
             with self.lock:
                 self.pending.pop(rid, None)
 
-    def on_message(self, msg):
-        self.last_rx = time.time()
-        kind = msg.get("kind")
-        if kind == "hello":
-            self.hello = msg
-            info = msg.get("info") or {}
-            log(f"extension hello v{msg.get('version')} editor={info.get('editor')}")
-        elif kind == "res":
-            with self.lock:
-                item = self.pending.get(msg.get("id"))
-            if item:
-                item[1].append(msg)
-                item[0].set()
+    def on_message(self, msg, sock):
+        with self.lock:
+            if sock is not self.sock:
+                return
+            self.last_rx = time.time()
+            if msg.get("kind") == "hello":
+                self.hello = msg
+            elif msg.get("kind") == "res":
+                item = self.pending.pop(msg.get("id"), None)
+                if item:
+                    item[1].append(msg)
+                    item[0].set()
 
     def status(self):
         with self.lock:
@@ -195,11 +217,12 @@ def serve_ws_client(sock, addr):
             if op == 0x8:
                 break
             if op == 0x9:
-                ws_send(sock, data, opcode=0xA)
+                with BRIDGE.sending:
+                    ws_send(sock, data, opcode=0xA)
                 continue
             if op == 0x1:
                 try:
-                    BRIDGE.on_message(json.loads(data.decode("utf-8")))
+                    BRIDGE.on_message(json.loads(data.decode("utf-8")), sock)
                 except ValueError:
                     pass
     except (ConnectionError, OSError) as e:
@@ -245,27 +268,46 @@ class Http(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def trusted(self):
+        return (not self.headers.get("Origin") and
+                self.headers.get("Host") in (f"{HOST}:{HTTP_PORT}", f"localhost:{HTTP_PORT}"))
+
     def do_GET(self):
+        if not self.trusted():
+            return self._json(403, {"error": "local calls only"})
         if self.path == "/status":
             self._json(200, BRIDGE.status())
         else:
             self._json(404, {"error": "not found"})
 
     def do_POST(self):
+        if not self.trusted() or self.headers.get_content_type() != "application/json":
+            return self._json(403, {"error": "local JSON calls only"})
         if self.path != "/rpc":
             return self._json(404, {"error": "not found"})
-        n = int(self.headers.get("Content-Length") or 0)
         try:
+            n = int(self.headers.get("Content-Length") or 0)
+            if not 0 < n <= 32 * 1024 * 1024:
+                raise ValueError()
             req = json.loads(self.rfile.read(n) or b"{}")
         except ValueError:
             return self._json(400, {"ok": False, "error": "bad json"})
-        timeout = float(req.pop("timeout", 60))
         try:
+            timeout = float(req.pop("timeout", 60))
+            if not 0 < timeout <= 1800:
+                raise ValueError()
+            category = classify(req)
+            if req.get("op") == "apply_plan":
+                token = os.environ.get("FC_BRIDGE_TOKEN")
+                if not token or self.headers.get("Authorization") != "Bearer " + token:
+                    return self._json(200, {"ok": False, "error": "set FC_BRIDGE_TOKEN on server and client for writes"})
             res = BRIDGE.rpc(req, timeout)
-        except ConnectionError as e:
-            res = {"ok": False, "error": str(e)}
-        if req.get("op") in ("set_net", "repour", "invoke") or str(req.get("path", "")).endswith(("modify", "create", "delete")):
-            log(f"WRITE {json.dumps(req)[:400]} -> ok={res.get('ok')}")
+            if category != "read":
+                log(f"category={category} ok={res.get('ok')}")
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            res = {"ok": False, "error": "invalid request"}
+        except OSError:
+            res = {"ok": False, "error": "extension connection lost, effects unknown"}
         self._json(200, res)
 
 

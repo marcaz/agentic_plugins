@@ -1,15 +1,7 @@
 """Command-line client for the live EasyEDA Pro board, through the eda-bridge server.
 Standard library only.
 
-  python eda_client.py status
-  python eda_client.py call pcb_PrimitiveLine.getAll '["SPI0_MISO"]'
-  python eda_client.py dump [--out f.json]
-  python eda_client.py retag OLD NEW [--apply]
-  python eda_client.py repour [--net GND] [--layer 15] [--ids ID ...]   (rebuild pours, like Shift+B)
-  python eda_client.py api pcb_PrimitivePour | api pcb_PrimitivePour.get --id ID   (list methods)
-
-Edits (retag --apply, call ...modify/create/delete --yes) change the open PCB.
-Ctrl+Z in EasyEDA undoes them. Every edit is re-read and its before/after net printed.
+  Use doctor for live context and --help for commands. Writes require a reviewed plan.
 
 Projects can import this module and add their own subcommands:
     ap, sub = eda_client.build_parser(dump_dir=...)
@@ -24,6 +16,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -31,13 +24,15 @@ if HERE not in sys.path:
 
 HTTP = "http://127.0.0.1:" + os.environ.get("FC_BRIDGE_HTTP_PORT", "8767")
 SERVER = os.path.join(HERE, "server.py")
-WRITE_SUFFIXES = ("modify", "create", "delete")
+
 
 
 # ---------------- bridge client ----------------
 def _http(path, body=None, timeout=90):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(HTTP + path, data=data, headers={"Content-Type": "application/json"})
+    if body and body.get("op") == "apply_plan" and os.environ.get("FC_BRIDGE_TOKEN"):
+        req.add_header("Authorization", "Bearer " + os.environ["FC_BRIDGE_TOKEN"])
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.loads(r.read())
@@ -46,7 +41,11 @@ def _http(path, body=None, timeout=90):
 
 
 def rpc(op, **kw):
-    res = _http("/rpc", dict(op=op, **kw), timeout=kw.get("timeout", 60) + 10)
+    from policy import classify
+    request = dict(op=op, **kw)
+    if op != "apply_plan" and classify(request) != "read":
+        sys.exit("unsupported or unsafe request")
+    res = _http("/rpc", request, timeout=kw.get("timeout", 60) + 10)
     if not res.get("ok"):
         sys.exit(f"{op} failed: {res.get('error')}")
     return res.get("result")  # undefined results (deleted id, void API) arrive without the key
@@ -86,11 +85,17 @@ def _layer(v):
 
 
 def live_model(dump):
+    from diagnostics import sections
+    dump, coverage = sections(dump)
     def arr(x):
         return x if isinstance(x, list) else []
 
-    m = {"lines": [], "arcs": [], "vias": [], "teardrops": [], "pours": [], "pads": [],
-         "nets": [n for n in arr(dump.get("nets")) if isinstance(n, str)]}
+    m = {k: [] for k in ("lines", "arcs", "vias", "teardrops", "pours", "pads")}
+    m.update(nets=dump["nets"], coverage=coverage, doc=dump.get("doc"))
+    for t in dump["teardrops"]:
+        m["teardrops"].append({"id": t.get("PrimitiveId"), "net": t.get("Net") or "",
+                               "layer": _layer(t.get("Layer")), "path": t.get("Path"),
+                               "refs": t.get("Refs") or []})
     for l in arr(dump.get("lines")):
         m["lines"].append({"id": l.get("PrimitiveId"), "net": l.get("Net") or "", "layer": _layer(l.get("Layer")),
                            "x1": _num(l.get("StartX")), "y1": _num(l.get("StartY")),
@@ -106,9 +111,9 @@ def live_model(dump):
         m["pours"].append({"id": p.get("PrimitiveId"), "net": p.get("Net") or "", "layer": _layer(p.get("Layer")),
                            "name": p.get("PourName")})
 
-    def add_pad(p, des):
+    def add_pad(p, des, parent=None):
         w, h = _pad_size(p)
-        m["pads"].append({"des": des, "num": str(p.get("PadNumber")), "net": p.get("Net") or "",
+        m["pads"].append({"id": p.get("PrimitiveId"), "component_id": parent, "des": des, "num": str(p.get("PadNumber")), "net": p.get("Net") or "",
                           "x": _num(p.get("X")), "y": _num(p.get("Y")), "w": w, "h": h,
                           "angle": _num(p.get("Rotation")), "layer": _layer(p.get("Layer"))})
 
@@ -116,7 +121,7 @@ def live_model(dump):
     for c in arr(dump.get("components")):
         for p in arr(c.get("pads")):
             comp_pad_ids.add(p.get("PrimitiveId"))
-            add_pad(p, c.get("Designator"))
+            add_pad(p, c.get("Designator"), c.get("PrimitiveId"))
     for p in arr(dump.get("freePads")):
         if p.get("PrimitiveId") not in comp_pad_ids and not p.get("ParentComponentPrimitiveId"):
             add_pad(p, None)
@@ -124,7 +129,7 @@ def live_model(dump):
 
 
 # ---------------- sources ----------------
-def get_model(offline, project=None):
+def get_model(offline, project=None, pcb_uuid=None):
     """Board model from the live PCB, or (offline) from the newest hourly backup of `project`.
     Returns (model, source description, source time)."""
     if offline:
@@ -132,86 +137,68 @@ def get_model(offline, project=None):
         z = epru.newest_backup(project)
         age_h = (time.time() - os.path.getmtime(z)) / 3600
         src = f"backup {os.path.basename(z)} ({age_h:.1f} h old)"
-        return epru.load_pcb(epru.read_text(z)), src, os.path.getmtime(z)
-    require_connected()
-    dump = rpc("dump_pcb", timeout=120)
-    doc = dump.get("doc") or {}
-    if doc.get("documentType") not in (3, None):
-        sys.exit("The active EasyEDA tab is not a PCB. Open the PCB and retry.")
+        return epru.load_pcb(epru.read_text(z), pcb_uuid, os.path.getmtime(z)), src, os.path.getmtime(z)
+    from workflow import Reader
+    dump = Reader(rpc).dump()
     return live_model(dump), "live PCB", time.time()
 
 
 def apply_set_net(net, lines, vias, arcs=(), pours=()):
-    """Move the given primitives to `net`. Prints each read-back; returns the failed rows."""
-    res = rpc("set_net", params={"net": net, "lines": list(lines), "vias": list(vias),
-                                 "arcs": list(arcs), "pours": list(pours)}, timeout=120)
-    bad = [r for r in res if not r.get("ok")]
-    for r in res:
-        flag = "ok " if r.get("ok") else "ERR"
-        print(f"    {flag} {r['kind'][:-1]} {r['id']}: {r.get('before')} -> {r.get('after')} {r.get('error', '')}")
-    return bad
+    raise ValueError("unreviewed set_net disabled, use retag --out and apply")
 
 
-# ---------------- commands ----------------
+def cmd_workflow(a):
+    import workflow
+    try:
+        result = workflow.execute(a, _http, rpc)
+        if getattr(a, "out", None):
+            with open(a.out, "x", encoding="utf-8") as f:
+                json.dump(result, f, ensure_ascii=False, indent=2)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, SystemExit, zipfile.BadZipFile) as exc:
+        print(json.dumps({"outcome": "incomplete", "error": str(exc),
+                          "readback_required": a.cmd == "apply"}))
+        raise SystemExit(2)
+    if result.get("target_status") == "unresolved":
+        raise SystemExit(2)
+    if result.get("outcome") == "incomplete" or result.get("state", "ready") != "ready":
+        raise SystemExit(2)
+    if result.get("outcome") in ("violations", "review"):
+        raise SystemExit(1)
+
+
 def cmd_status(a):
     print(json.dumps(_http("/status"), indent=1))
 
 
 def cmd_call(a):
     args = json.loads(a.args) if a.args else []
-    if a.path.endswith(WRITE_SUFFIXES) and not a.yes:
-        sys.exit(f"{a.path} changes the design; repeat with --yes")
+    from policy import classify
+    if classify(dict(op="call", path=a.path, args=args)) != "read":
+        sys.exit("raw writes and unknown calls disabled")
     require_connected()
     print(json.dumps(rpc("call", path=a.path, args=args, timeout=a.timeout), indent=1, ensure_ascii=False))
 
 
 def cmd_dump(a):
     require_connected()
-    dump = rpc("dump_pcb", timeout=120)
+    from workflow import Reader
+    dump = Reader(rpc).dump()
     out = a.out or os.path.join(a.dump_dir, "pcb_dump_" + time.strftime("%Y-%m-%d_%H%M") + ".json")
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     m = live_model(dump)
     with open(out, "w", encoding="utf-8") as f:
         json.dump({"raw": dump, "model": m}, f, indent=0, ensure_ascii=False)
-    print(f"wrote {out}: " + ", ".join(f"{k}={len(v)}" for k, v in m.items()))
+    print(f"wrote {out}: " + summary(m))
 
 
-def cmd_retag(a):
-    require_connected()
-    m = live_model(rpc("dump_pcb", timeout=120))
-    pick = {k: [i["id"] for i in m[k] if i["net"] == a.old] for k in ("lines", "arcs", "vias", "pours")}
-    print(f"{a.old} -> {a.new}: " + ", ".join(f"{len(v)} {k}" for k, v in pick.items()))
-    if not any(pick.values()):
-        return
-    if not a.apply:
-        print("Dry run. Repeat with --apply to change the PCB.")
-        return
-    bad = apply_set_net(a.new, pick["lines"], pick["vias"], pick["arcs"], pick["pours"])
-    print(f"{len(bad)} failed edits")
-
-
-def cmd_repour(a):
-    """Rebuild copper pours (Shift+B equivalent). Needs extension >= 0.1.5."""
-    require_connected()
-    params = {}
-    if a.net:
-        params["net"] = a.net
-    if a.layer is not None:
-        params["layer"] = a.layer
-    if a.ids:
-        params["ids"] = a.ids
-    if not params:
-        # Whole board: EasyEDA 4.1 has a namespace call equal to Shift+B (1.6 s vs ~7 s pour by pour).
-        res = rpc("call", path="pcb_PrimitivePour.rebuildAllCopperRegions", args=[], timeout=600)
-        print(f"rebuildAllCopperRegions: {len(res or [])} pour fills rebuilt")
-        return
-    rows = rpc("repour", params=params, timeout=600)
-    bad = 0
-    for r in rows or []:
-        bad += 0 if r.get("ok") else 1
-        print(f"  {'ok ' if r.get('ok') else 'ERR'} {r.get('name') or r['id']:8} net={r.get('net')} layer={r.get('layer')} "
-              f"fills={r.get('fills')} {r.get('ms')} ms {r.get('error', '')}")
-    print(f"{len(rows or [])} pours rebuilt, {bad} failed" if rows else "no pours matched")
+def summary(model):
+    counts = []
+    for key, rows in model.items():
+        if isinstance(rows, list):
+            state = model["coverage"][key]["state"]
+            counts.append(f"{key}={len(rows) if state == 'complete' else state}")
+    return ", ".join(counts)
 
 
 def cmd_api(a):
@@ -229,7 +216,7 @@ def build_parser(description=__doc__, dump_dir=None):
     p = sub.add_parser("call")
     p.add_argument("path")
     p.add_argument("args", nargs="?")
-    p.add_argument("--yes", action="store_true")
+
     p.add_argument("--timeout", type=float, default=60)
     p.set_defaults(fn=cmd_call)
     p = sub.add_parser("dump")
@@ -238,13 +225,38 @@ def build_parser(description=__doc__, dump_dir=None):
     p = sub.add_parser("retag")
     p.add_argument("old")
     p.add_argument("new")
-    p.add_argument("--apply", action="store_true")
-    p.set_defaults(fn=cmd_retag)
+    p.add_argument("--rebuild", nargs="+", help="additional dependent pour IDs")
+    p.add_argument("--out")
+    p.add_argument("--selected", action="store_true")
+    p.set_defaults(fn=cmd_workflow)
     p = sub.add_parser("repour")
     p.add_argument("--net")
     p.add_argument("--layer", type=int)
-    p.add_argument("--ids", nargs="*")
-    p.set_defaults(fn=cmd_repour)
+    p.add_argument("--ids", nargs="+")
+    p.add_argument("--selected", action="store_true")
+    p.add_argument("--out")
+    p.set_defaults(fn=cmd_workflow)
+    for name in ("doctor", "drc", "inspect-drc", "repair-plan", "snapshot", "verify", "apply"):
+        p = sub.add_parser(name)
+        p.set_defaults(fn=cmd_workflow)
+        if name == "doctor":
+            p.add_argument("--pcb")
+        if name == "drc":
+            p.add_argument("--json", action="store_true", help="JSON is the default")
+        if name in ("inspect-drc", "repair-plan"):
+            p.add_argument("--id", required=True)
+            p.add_argument("--net")
+            p.add_argument("--backup")
+        if name == "repair-plan":
+            p.add_argument("--dry-run", action="store_true", required=True)
+        if name == "snapshot":
+            p.add_argument("--out", required=True)
+        if name == "verify":
+            p.add_argument("--before", required=True)
+            p.add_argument("--plan", help="compare observed changes with the reviewed plan")
+        if name == "apply":
+            p.add_argument("plan")
+            p.add_argument("--recovery", required=True, help="matching .epru backup ZIP")
     p = sub.add_parser("api")
     p.add_argument("target", help="namespace (pcb_PrimitivePour) or getter (pcb_PrimitivePour.get) with --id")
     p.add_argument("--id")
