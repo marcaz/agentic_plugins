@@ -78,7 +78,7 @@ def doctor(http, rpc, pcb=None):
         return {"state": "server_unavailable"}
     if not status.get("connected"):
         return {"state": "socket_disconnected"}
-    report["versions"] = {"client":"1.0.0-rc.1", "server":status.get("server"),
+    report["versions"] = {"client":"1.0.0-rc.5", "server":status.get("server"),
                           "server_protocol":status.get("protocol")}
     report["handshake"] = status.get("hello")
     if status.get("connected_at"):

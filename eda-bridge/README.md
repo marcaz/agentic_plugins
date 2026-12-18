@@ -1,8 +1,8 @@
 # EasyEDA Pro bridge
 
-The Python client and local server use only the standard library. The plugin and extension are both version 1.0.0-rc.1. Their wire protocol is version 2. A separate EasyEDA MCP connection does not indicate FC Bridge availability.
+The Python client and local server use only the standard library. The plugin and extension are both version 1.0.0-rc.5. Their wire protocol is version 2. A separate EasyEDA MCP connection does not indicate FC Bridge availability.
 
-**Release candidate.** The advanced workflow has passed simulated editor tests. Live import and production compatibility are pending. See [qualification results](QUALIFICATION.md) before considering any edits.
+**Release candidate.** Live wire creation, rename, placement and empty sheet transfer were verified on EasyEDA Pro 4.1.128. Direct port and flag placement on bare pins caused dangling-wire warnings and is blocked by the CLI on that build. See [qualification results](QUALIFICATION.md) before considering any edits.
 
 ## Connect from Codex, Claude or a terminal
 
@@ -12,6 +12,8 @@ Run the commands below from the eda-bridge source directory. In Codex, open the 
 2. In EasyEDA Pro, import **fc_eda_bridge.eext** under Advanced → Extension Manager. Enable **External interaction** after each import. Use **FC Bridge → Connect**.
 3. Open a disposable PCB and wait for it to load. Run `python eda_client.py doctor --pcb PCB_UUID`. Check the live document, editor and extension versions. The optional PCB UUID checks the expected board. `status` only shows the last handshake and connection state.
 4. Keep credentials, backups and JSON reports outside the source tree. Use UTF-8 for JSON files and Python lists for nested calls on Windows.
+
+When several editor windows compete for a connection, set FC_BRIDGE_PROJECT to the exact project UUID before starting the server. This filters incoming handshakes by project, protocol and matching extension version. Continue to verify the active document before every plan.
 
 The server accepts local JSON clients. It rejects HTTP requests with an Origin header. WebSocket connections without an Origin are allowed. On Windows the default policy also accepts https://pro.easyeda.com when the loopback connection belongs to the EasyEDA Pro executable under Program Files. A browser with that origin alone does not qualify. If the editor sends one, set FC_BRIDGE_WS_ORIGIN on the server to the exact trusted editor origin. There is no wildcard. Local processes can read board data. Only run this service on a trusted machine.
 
@@ -27,7 +29,7 @@ Raw reads include `sch_Netlist.getNetlist`, `sch_ManufactureData.getNetlistFile`
 
 ## Engineer and review a circuit across sheets
 
-Use matching 1.0.0-rc.1 packages. Review [engineering evidence](ENGINEERING.md), [placement and routing](CIRCUIT.md) and [project transfer](PROJECTS.md). The engineering agent chooses the circuit and records the sources, assumptions, calculations, devices and intended pin pairs. Python checks that evidence and builds explicit operations. It cannot certify hardware performance.
+Use matching 1.0.0-rc.5 packages. Review [engineering evidence](ENGINEERING.md), [placement and routing](CIRCUIT.md) and [project transfer](PROJECTS.md). The engineering agent chooses the circuit and records the sources, assumptions, calculations, devices and intended pin pairs. Python checks that evidence and builds explicit operations. It cannot certify hardware performance.
 
 Start on the intended schematic. Use private paths for all arguments below. The examples use short relative names for readability. Each output must be a new file.
 
@@ -44,7 +46,7 @@ python eda_client.py project-plan source.json spec.json --out proposal.json
 python eda_client.py circuit-preview source.json proposal.json --out proposal.svg
 ```
 
-Scanning lists the active project's sheets. A snapshot opens and activates sheets as needed, leaves tabs open, restores the initial tab while the bridge controls focus, and compares two passes. Avoid changing focus during a scan. Check coverage, errors and electrical findings. A missing field or unresolved marker can prevent a dependent operation. Keep intended pin membership separate from ERC. The project diff reports added, removed and persisting findings.
+Scanning lists the active project's sheets. A snapshot opens and activates sheets as needed, leaves tabs open, restores the initial tab while the bridge controls focus, and compares two passes. Avoid changing focus during a scan. Check coverage, errors and electrical findings. A missing field or unresolved marker can prevent a dependent operation. Existing flat endpoint pairs and repeated points are interpreted only during geometry checks. Raw snapshots stay intact. New paths must contain nonzero orthogonal segments. Keep intended pin membership separate from ERC. The project diff reports added, removed and persisting findings.
 
 ### Certify each destination before planning a write
 

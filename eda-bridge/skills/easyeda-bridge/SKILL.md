@@ -13,7 +13,7 @@ Work from the plugin directory containing eda_client.py in Codex, Claude or a so
 
 ## Engineer circuits and preserve the original
 
-Use [the advanced workflow](../../README.md#engineer-and-review-a-circuit-across-sheets) for functional requests. This release candidate is simulation-tested. Report unavailable capabilities and unverified assumptions. Keep the installation and live project untouched during package-only work.
+Use [the advanced workflow](../../README.md#engineer-and-review-a-circuit-across-sheets) for functional requests. See [qualification results](../../QUALIFICATION.md) for tested live operations. On EasyEDA Pro 4.1.128, do not place a port or flag directly on an unwired pin. It creates a dangling point wire. If sheet creation returns an uncertain result, inspect fresh project snapshots and the journal before any additional change. Report unavailable capabilities and unverified assumptions. Keep the installation and live project untouched during package-only work.
 
 1. Establish the active project, parent schematic, board and page identities. Inspect the full schematic snapshot, existing devices, power domains and pin assignments before asking questions. Ask only about unresolved requirements that change safety, function or compatibility. Record other assumptions.
 2. Follow [ENGINEERING.md](../../ENGINEERING.md). Compare manufacturer evidence, operating ranges and margins. Check exact symbol units and footprint pads. Rank qualified alternatives by project reuse, sourcing evidence and manufacturing impact. Never infer stock or package suitability from a search result.

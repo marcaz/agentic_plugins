@@ -3,7 +3,7 @@
 // Connects to the local server tools/eda_bridge/server.py at ws://127.0.0.1:8776 and runs
 // generic RPC calls against the `eda` API. Reconnects by itself whenever the link is down.
 var edaEsbuildExportName = (() => {
-  const VERSION = "1.0.0-rc.1";
+  const VERSION = "1.0.0-rc.5";
   // Server reads this JSON catalog too. Only apply_plan can execute writes.
   const POLICY = {
     "read": ["project_scan", "project_snapshot", "schematic_plan", "ping", "info", "dump_pcb", "list_api", "call", "invoke"],
@@ -12,7 +12,7 @@ var edaEsbuildExportName = (() => {
     "lifecycle": ["save", "saveDocument", "openDocument", "closeDocument"],
     "rules": ["saveRuleConfiguration", "overwriteCurrentRuleConfiguration", "overwriteNetRules"],
     "paths": ["lib_Device.search","lib_Device.getByLcscIds","lib_Device.get","lib_Symbol.getGeometry",
-      "lib_Footprint.getGeometry","sch_Drc.check","sch_PrimitiveComponent.get", "sch_PrimitiveComponent.getAll",
+      "lib_Footprint.getGeometry","sch_Primitive.getPrimitivesBBox","sch_PrimitiveAttribute.getAll","sch_Drc.check","sch_PrimitiveComponent.get", "sch_PrimitiveComponent.getAll",
       "sch_PrimitiveComponent.getAllPinsByPrimitiveId", "sch_PrimitiveWire.get", "sch_PrimitiveWire.getAll",
       "sch_Netlist.getNetlist", "sch_ManufactureData.getNetlistFile",
       "sch_Net.getAllNets", "sch_Net.getAllNetsName", "sch_Net.getNet", "sch_Net.getCurrentProjectAllNets",
@@ -282,16 +282,25 @@ var edaEsbuildExportName = (() => {
     return Array.isArray(line[0]) ? line : [line];
   }
 
-  function segments(line) {
+  // Native flat Line groups contain consecutive endpoint pairs. A proposed Line
+  // is a continuous polyline. Never invent edges between independent pairs.
+  function segments(line, observed=false) {
+    if (!Array.isArray(line) || !line.length) throw new Error("invalid wire path");
     const result = [];
     for (const path of paths(line)) {
       if (!Array.isArray(path) || path.length < 4 || path.length % 2 || !path.every(Number.isFinite))
         throw new Error("invalid wire path");
-      for (let i=2; i<path.length; i+=2) {
+      const start = result.length;
+      const packed = observed && path===line && path.length%4===0 &&
+        !path.some((x,i)=>i%4===0 && x===path[i+2] && path[i+1]===path[i+3]);
+      for (let i=2; i<path.length; i+=packed?4:2) {
         const a = path.slice(i-2,i), b = path.slice(i,i+2);
+        if (observed && equal(a,b)) continue;
         if ((a[0] === b[0]) === (a[1] === b[1])) throw new Error("use nonzero orthogonal segments");
         result.push(JSON.stringify([a,b].sort()));
       }
+      // A point-only native group still occupies a junction.
+      if (observed && result.length===start) result.push(JSON.stringify([path.slice(0,2),path.slice(0,2)]));
     }
     return result;
   }
@@ -318,7 +327,7 @@ var edaEsbuildExportName = (() => {
       for (let j=0; j<i; j++) checkPair(parts[i],parts[j],true);
     }
     for (const wire of Object.values(wires)) {
-      for (const segment of segments(wire.Line)) {
+      for (const segment of segments(wire.Line,true)) {
         const existing = JSON.parse(segment);
         for (const part of parts) checkPair(existing,part,wire.Net === net);
       }
@@ -383,7 +392,8 @@ var edaEsbuildExportName = (() => {
     const components = {...after.components}, wires = {...after.wires};
     if (r.action === "place") {
       const c = components[row.primitiveId];
-      if (!c || before.components[row.primitiveId] || c.Component?.uuid !== r.uuid ||
+      if (!c || before.components[row.primitiveId] || c.Component?.uuid !== (row.localBinding?.uuid ?? r.uuid) ||
+          (row.localBinding && (c.Symbol?.uuid!==row.localBinding.symbol || c.Footprint?.uuid!==row.localBinding.footprint)) ||
           c.Component?.libraryUuid !== r.libraryUuid || c.X !== r.x || c.Y !== r.y ||
           c.Rotation !== r.rotation || c.Mirror !== r.mirror ||
           (r.subPart && c.SubPartName !== r.subPart) || (r.designator && r.designator !== c.Designator))
@@ -398,7 +408,7 @@ var edaEsbuildExportName = (() => {
       const separate = source => {
         const other = {}, lines = [];
         for (const [id,w] of Object.entries(source)) {
-          if (w.Net === r.net) lines.push(...segments(w.Line));
+          if (w.Net === r.net) lines.push(...segments(w.Line,true));
           else other[id] = w;
         }
         return {other,lines};
@@ -442,6 +452,32 @@ var edaEsbuildExportName = (() => {
     return executeSchematic(reviewed,deadline);
   }
 
+  // Imported catalog parts get new project-local UUIDs on 4.1. Validate their
+  // source against manufacturer, supplier, library, unit and physical pins.
+  async function localBinding(live, request, id) {
+    if (live.Component?.uuid===request.uuid) return;
+    if (!textId(live.Component?.uuid) || live.Component.libraryUuid!==request.libraryUuid ||
+        !textId(live.Symbol?.uuid) || !textId(live.Footprint?.uuid))
+      throw new Error("unresolved project library binding");
+    const e=api(), item=await e.lib_Device.get(request.uuid,request.libraryUuid);
+    const props=item?.property, sym=item?.association?.symbol;
+    if (item?.uuid!==request.uuid || item.libraryUuid!==request.libraryUuid ||
+        !textId(props?.manufacturerId) || !textId(props.manufacturer) ||
+        live.ManufacturerId!==props.manufacturerId || live.Manufacturer!==props.manufacturer ||
+        !textId(props.supplierId) || live.SupplierId!==props.supplierId ||
+        live.Component.name!==item.name || !textId(sym?.uuid) || !textId(sym.libraryUuid) ||
+        !Array.isArray(item.subPartNames) || (item.subPartNames.length && !item.subPartNames.includes(live.SubPartName)))
+      throw new Error("device attribution failed");
+    const geo=await e.lib_Symbol.getGeometry(sym.uuid,sym.libraryUuid,live.SubPartName);
+    const actual=serialized(await e.sch_PrimitiveComponent.getAllPinsByPrimitiveId(id));
+    if (geo?.uuid!==sym.uuid || !Array.isArray(geo.pins) || !geo.pins.length ||
+        !Array.isArray(actual) || actual.length!==geo.pins.length ||
+        new Set(actual.map(p=>p.PinNumber)).size!==actual.length ||
+        actual.some(p=>!geo.pins.some(q=>q.pinNumber===p.PinNumber && q.pinName===p.PinName)))
+      throw new Error("unverified local symbol pins");
+    return {uuid:live.Component.uuid,symbol:live.Symbol.uuid,footprint:live.Footprint.uuid};
+  }
+
   async function executeSchematic(reviewed,deadline) {
     const {expected,request:r,steps} = reviewed;
     let prior = reviewed.baseline;
@@ -471,10 +507,23 @@ var edaEsbuildExportName = (() => {
         if (!textId(id) || (row.id && row.id !== id)) throw new Error("missing or unexpected result ID");
         await check(expected,deadline,1);
         const cls = r.action === "place" ? component : wire;
-        const live = plain(await cls.get(id));
+        let live = plain(await cls.get(id));
+        if (r.action==="place") {
+          if (prior.components[id]) throw new Error("reused component ID");
+          if (r.designator && live?.Designator!==r.designator && live?.Component?.uuid!==r.uuid) {
+            // The first primitive read may still report R? until annotation completes.
+            for (let retry=0;retry<8 && live?.Designator!==r.designator;retry++) {
+              await new Promise(resolve=>setTimeout(resolve,200));
+              await check(expected,deadline,1);
+              live=plain(await cls.get(id));
+            }
+          }
+          row.localBinding=await localBinding(live,r,id);
+          await check(expected,deadline,1);
+        }
         if (live?.PrimitiveId !== id || invalid(live)) throw new Error("primitive readback failed");
         if (r.action === "place" && r.designator && live.Designator !== r.designator) {
-          if (prior.components[id] || live.Component?.uuid !== r.uuid || live.Component?.libraryUuid !== r.libraryUuid ||
+          if (prior.components[id] || live.Component?.uuid !== (row.localBinding?.uuid ?? r.uuid) || live.Component?.libraryUuid !== r.libraryUuid ||
               live.X !== r.x || live.Y !== r.y) throw new Error("unexpected placement target");
           await check(expected,deadline,1);
           if (!await component.modify(id,{designator:r.designator})) throw new Error("designator assignment failed");
@@ -553,7 +602,8 @@ var edaEsbuildExportName = (() => {
       if (c.ComponentType==="sheet") continue;
       if (c.ComponentType==="netport" || c.ComponentType==="netflag") {
         const port = c.ComponentType==="netport";
-        const value = port ? c.Direction || c.NetPortDirection : c.Identification || c.NetFlagType;
+        const value = port ? c.Direction || c.NetPortDirection || c.OtherProperty?.NetPortDirection :
+          c.Identification || c.NetFlagType || c.OtherProperty?.NetFlagType;
         const obj = {id,x,y,net:c.Net,rotation,mirror};
         obj[port?"direction":"flag"] = value || "unknown";
         if (!textId(c.Net)) throw new Error("unidentified port or power flag");
@@ -591,12 +641,28 @@ var edaEsbuildExportName = (() => {
     for (const [id,w] of Object.entries(state.wires))
       page.wires.push({id,line:w.Line,net:w.Net,locked:w.PrimitiveLock,group:w.GroupId});
     for (const type of ["Text","Bus","Arc","Circle","Polygon","Rectangle","Object","GenericPort","Attribute"]) {
-      const objects = indexed(serialized(await e["sch_Primitive"+type].getAll()));
+      const cls=e["sch_Primitive"+type];
+      let raw;
+      if (typeof cls?.getAll==="function") raw=await cls.getAll();
+      // GenericPort is a v5 primitive. On v4 net ports are components above.
+      else if (type==="GenericPort" && /^4[.]/.test(await e.sys_Environment.getEditorCurrentVersion())) continue;
+      else throw new Error("missing "+type+" inventory");
+      const objects = indexed(serialized(raw));
       for (const [id,obj] of Object.entries(objects)) {
+        // EasyEDA 4.1 regenerates non-drawing attributes on import, including
+        // title timestamps. Component properties are read on their owners.
         if (type==="Attribute" && (obj.Visible===false ||
+            (obj.X===null && obj.Y===null && obj.KeyVisible==null && obj.ValueVisible==null) ||
             (obj.ValueVisible===false && obj.KeyVisible===false))) continue;
         const bounds = await box(id);
-        page.graphics.push({id,type,bounds,text:obj.Text ?? obj.Value});
+        if (type==="Attribute" && obj.KeyVisible==null && obj.ValueVisible==null &&
+            (obj.X==null || obj.Y==null) && bounds.every(v=>v===0)) continue;
+        const graphic={id,type,bounds,text:obj.Text ?? obj.Value};
+        if (type==="Attribute" && textId(obj.ParentPrimitiveId)) {
+          graphic.owner=obj.ParentPrimitiveId;
+          graphic.key=obj.Key;
+        }
+        page.graphics.push(graphic);
         page.obstacles.push(bounds);
       }
     }
@@ -621,7 +687,9 @@ var edaEsbuildExportName = (() => {
       }
       if (!rules.some(r=>r.schematic===meta.schematic)) {
         const tree = await safe(()=>schematicRead("sch_Drc.check",[true,false,true]));
-        rules.push({schematic:meta.schematic,tree});
+        // Native ERC leaves can own optional fields with value undefined.
+        // Compare exactly what crossed the JSON transport, including all findings.
+        rules.push(serialized({schematic:meta.schematic,tree}));
       }
     }
     await visit(active,initial.pcb,deadline,initial.tab);
@@ -743,7 +811,8 @@ var edaEsbuildExportName = (() => {
     }
     if (action==="place") {
       const part = after.components.find(c=>c.id===row.primitiveId);
-      if (!part || (step.symbol && step.symbol!==part.symbol) || (step.footprint && step.footprint!==part.footprint) ||
+      if (!part || (step.symbol && (row.localBinding?.symbol ?? step.symbol)!==part.symbol) ||
+          (step.footprint && (row.localBinding?.footprint ?? step.footprint)!==part.footprint) ||
           !equal(step.bounds,part.bounds) || part.pins.length!==step.pins.length ||
           step.pins.some(p=>!part.pins.some(q=>q.number===p.number && q.x===p.x && q.y===p.y && q.nc===!!p.nc)))
         throw new Error("placed pin geometry differs from plan");
@@ -754,7 +823,9 @@ var edaEsbuildExportName = (() => {
       if (!marker || marker[field]!==step[field] || marker.rotation!==rotation || marker.mirror!==mirror)
         throw new Error("marker type or transform not verified");
     }
-    if (!equal(meta.graphics,after.graphics)) throw new Error("unexpected graphics change");
+    const preserved=after.graphics.filter(g=>!(g.type==="Attribute" && g.owner===row.primitiveId &&
+      !meta.graphics.some(old=>old.id===g.id) && (action!=="wire" || g.text===net)));
+    if (!equal(meta.graphics,preserved)) throw new Error("unexpected graphics change");
     run.pages.set(meta.id,after);
     return {...row,status:"completed",page:meta.id};
   }
@@ -918,6 +989,7 @@ var edaEsbuildExportName = (() => {
         "dmt_Schematic.getAllSchematicPagesInfo","dmt_Schematic.getAllSchematicsInfo",
         "dmt_Schematic.createSchematicPage","dmt_Schematic.modifySchematicPageName",
         "dmt_EditorControl.openDocument","dmt_EditorControl.activateDocument","dmt_EditorControl.waitForDocumentReady",
+        "sch_PrimitiveGenericPort.getAll",
         "sch_Drc.check","sch_Primitive.getPrimitivesBBox","sch_PrimitiveComponent.getAllPinsByPrimitiveId",
         "sch_PrimitiveComponent.createNetFlag","sch_PrimitiveComponent.createNetPort",
         "lib_Device.search","lib_Device.getByLcscIds","lib_Device.get","lib_Symbol.getGeometry",

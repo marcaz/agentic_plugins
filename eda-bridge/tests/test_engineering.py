@@ -91,6 +91,14 @@ class DeviceTests(unittest.TestCase):
             self.assertEqual(result["device"]["symbols"], [])
             self.assertEqual(len(d["symbols"]), 1)
 
+    def test_single_unit_geometry_omits_unit_name(self):
+        d = device()
+        d["item"]["subPartNames"] = ["R.1"]
+        for pin in d["datasheet"]["pins"]:
+            pin["unit"] = "R.1"
+        rpc = Mock(side_effect=[d["item"],d["symbols"][0],d["footprint"]])
+        self.assertEqual(e.inspect_device(rpc, d)["outcome"], "verified")
+
     def test_swapped_runtime_units(self):
         d = split()
         rpc = Mock(side_effect=[d["item"], *reversed(d["symbols"]), d["footprint"]])

@@ -1,4 +1,4 @@
-# FC Bridge 1.0.0-rc.1 qualification
+# FC Bridge 1.0.0-rc.5 qualification
 
 This candidate combines the project, routing, engineering, layout and transfer stages in one package. Production sign-off remains open.
 
@@ -6,7 +6,16 @@ This candidate combines the project, routing, engineering, layout and transfer s
 | --- | --- | --- |
 | Windows, Python 3.12.10, Node 24.19.0, simulated editor | Passed | Packaged extension over isolated HTTP and WebSocket ports, PCB regression, schematic placement, wire, rename, single wire recovery, multi-sheet block, port and flag readback |
 | Mixed versions | Limited | Doctor reports separate versions. Project writes require matching server and extension with protocol 2. Earlier reads depend on the available catalog. |
-| EasyEDA Pro, all live builds | Unverified | No import, connection, supplier request or real project change during qualification. The manifest engine range is a target. |
+| EasyEDA Pro 4.1.128, Full Online | Partial | Five disposable projects, live library reads and restored archives. Placement, wires, rename and empty sheet transfer passed. Direct marker writes failed verification. |
+| Other editor builds | Unverified | The manifest engine range is a target. |
+
+## Live findings on 4.1.128
+
+- RC1 rejected a horizontal preview. RC5 accepted the same class of preview on both affected sheets without mutating either one. In a disposable project a valid preview also passed with a point-only wire present. New zero-length wires, diagonal wires and contact with a foreign point were rejected.
+- RC5 read two complete sheets, checked numbered pins, produced SVG previews, placed two C25804 test devices, connected R3.2 to R4.1, then renamed their net. Independent export confirmed the other pins were unchanged. Circuit and project verification passed. ERC reported two resolved floating pins and no new finding for this wire. The other test pins were intentionally open.
+- EasyEDA assigns local device IDs. The single-placement path corroborates the order code, supplier, library, unit and pin map. Full block placement with remapped library geometry remains unqualified. Keyword and LCSC search, symbol and footprint retrieval worked. Incomplete datasheet and land evidence blocked device qualification. Calculations and ranking were exercised with synthetic evidence against a disposable snapshot.
+- Restored project comparisons passed. A new sheet appeared before its new name became visible to the extension. The first run stopped and the journal recorded uncertainty. Independent readback verified the intended result. The subsequent transfer to a separate disposable destination reconciled the final step through a stable full comparison. No write was replayed. A multi-step run interrupted before its last step still needs review.
+- Direct port and ground flag tests each created the requested marker and changed the intended pin. Each also created a zero-length, unnamed wire with a new SHOWDANDLING warning. The second port was never attempted. The CLI now rejects these bare-pin operations before sending them on 4.1.128. The extension alone lacks this preflight. Existing wire junction markers, production transfers of populated blocks and end-to-end live part qualification remain unverified. Keep these operations off production designs.
 
 ## Reproduce the offline tests
 
@@ -20,7 +29,7 @@ node --test tests/extension.test.js
 
 The source checkout also runs a historical backup regression. The distributable excludes that private fixture and its test module. The transport tests compare the extension archive against the manifest and JavaScript byte for byte. Test cases use synthetic device and project records. No stock, price or hardware performance is established.
 
-## Live qualification still required
+## Live regression and remaining qualification checklist
 
 1. On authorized disposable projects, record the editor build and doctor output. Verify the unchanged extension UUID, import of a prerelease version, external interaction, ready state, identity and stable repeated snapshots. Confirm the restore origin separately. Check copy isolation and unsaved work before any mutation.
 2. Place a passive, connect exact pins and rename an eligible net. Compare real export, geometry, native pin coordinates, grouping, symbol and footprint IDs, attributes and ERC with the expected change. Test a rejected outdated plan and an unexpected tab switch.

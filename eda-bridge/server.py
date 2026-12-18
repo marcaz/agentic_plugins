@@ -213,7 +213,7 @@ class Bridge:
                 hello = (self.hello or {}).get("info", {})
                 expected = req["params"]["expected"]
                 if (req["params"].get("kind") in ("project-begin", "project-next")
-                        and hello.get("extension") != "1.0.0-rc.1"):
+                        and hello.get("extension") != "1.0.0-rc.5"):
                     return {"ok": False, "error": "project commands require a matching extension"}
                 if hello.get("protocol") != 2 or expected.get("session") != hello["context"].get("session"):
                     return {"ok": False, "error": "stale session or unsupported extension"}
@@ -252,11 +252,20 @@ class Bridge:
     def status(self):
         with self.lock:
             up = self.sock is not None
-        return {"server": "1.0.0-rc.1", "protocol": 2, "connected": up, "connected_at": self.connected_at, "last_rx": self.last_rx,
+        return {"server": "1.0.0-rc.5", "protocol": 2, "connected": up, "connected_at": self.connected_at, "last_rx": self.last_rx,
                 "hello": self.hello, "ws": f"ws://{HOST}:{WS_PORT}"}
 
 
 BRIDGE = Bridge()
+
+
+def matches_project(msg, target):
+    if not isinstance(msg, dict) or msg.get("kind") != "hello":
+        return False
+    info = msg.get("info")
+    ctx = info.get("context") if isinstance(info, dict) else None
+    return (isinstance(ctx, dict) and ctx.get("project") == target and info.get("protocol") == 2
+            and info.get("extension") == "1.0.0-rc.5")
 
 
 def serve_ws_client(sock, addr):
@@ -266,8 +275,13 @@ def serve_ws_client(sock, addr):
         log(f"handshake failed from {addr}: {e}")
         sock.close()
         return
-    log(f"extension connected from {addr}")
-    BRIDGE.attach(sock)
+    # Optional isolation for testing with several auto-reconnecting editor windows.
+    target = os.environ.get("FC_BRIDGE_PROJECT")
+    attached = not target
+    if attached:
+        BRIDGE.attach(sock)
+    else:
+        sock.settimeout(15)
     try:
         while True:
             op, data = ws_recv(sock)
@@ -279,7 +293,14 @@ def serve_ws_client(sock, addr):
                 continue
             if op == 0x1:
                 try:
-                    BRIDGE.on_message(json.loads(data.decode("utf-8")), sock)
+                    msg = json.loads(data.decode("utf-8"))
+                    if not attached:
+                        if not matches_project(msg, target):
+                            break
+                        sock.settimeout(None)
+                        BRIDGE.attach(sock)
+                        attached = True
+                    BRIDGE.on_message(msg, sock)
                 except ValueError:
                     pass
     except (ConnectionError, OSError) as e:

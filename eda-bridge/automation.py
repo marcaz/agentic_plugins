@@ -131,6 +131,24 @@ def _current(source, live):
         raise ValueError("the reviewed project or session changed")
 
 
+def check_marker_support(editor, before, steps):
+    """4.1.128 creates a dangling point wire for a bare pin plus a marker."""
+    if editor != "4.1.128":
+        return
+    bare = {(page["id"], pin["x"], pin["y"])
+            for page in before["pages"] for part in page["components"] for pin in part["pins"]
+            if not pin["net"]}
+    for step in steps:
+        page = step["page"]
+        if step["action"] == "place":
+            bare.update((page, p["x"], p["y"]) for p in step["pins"])
+        elif step["action"] == "wire":
+            for i in (0, len(step["line"])-2):
+                bare.discard((page, *step["line"][i:i+2]))
+        elif step["action"] in ("port", "flag") and (page, step["x"], step["y"]) in bare:
+            raise ValueError(f"{editor} creates a dangling wire for a {step['action']} on an unwired pin")
+
+
 def execute_project(args, rpc):
     """Only this command executes a project plan. Journal before sending each step."""
     before, proposed = read(args.before), read(args.plan)
@@ -162,8 +180,9 @@ def execute_project(args, rpc):
     if before.get("unsaved") is not False or before.get("recovery") != evidence:
         raise ValueError("certify the destination recovery snapshot before applying")
     info = rpc("info")
-    if info.get("extension") != "1.0.0-rc.1" or info.get("protocol") != 2:
+    if info.get("extension") != "1.0.0-rc.5" or info.get("protocol") != 2:
         raise ValueError("project editing requires the matching extension")
+    check_marker_support(info.get("editor"), before, expected["steps"])
     checked_spec(before, expected["request"], rpc)
     rules = []
     _current(before, stable_capture(rpc, rules))
@@ -182,6 +201,22 @@ def execute_project(args, rpc):
             if not isinstance(row, dict) or row.get("status") != "completed" or row.get("action") != step["action"]:
                 raise ValueError("uncertain step result")
         except (SystemExit, ValueError, OSError, TypeError) as error:
+            # A 4.1 page rename may be acknowledged before inventory refreshes.
+            # Only reconcile the final creation by independently verifying the
+            # whole destination. Never retry a write or continue a partial plan.
+            if (step["action"] == "create-page" and index == len(expected["steps"])-1
+                    and str(error) == "apply_plan failed: sheet name mismatch"):
+                time.sleep(0.6)
+                try:
+                    after = stable_capture(rpc)
+                    proof = projects.verify(before, after, proposed)
+                except (SystemExit, ValueError, OSError, TypeError, KeyError):
+                    proof = {}
+                if proof.get("outcome") == "verified":
+                    projects.record(args.journal, index, "completed",
+                                    {"reconciled": True, "initialError": str(error)})
+                    return dict(proof, journal=args.journal, snapshot=after,
+                                reconciled=True, requiresReadback=False)
             projects.record(args.journal, index, "uncertain", {"error": str(error)})
             return dict(outcome="incomplete", journal=args.journal, requiresReadback=True,
                         error=str(error), index=index)

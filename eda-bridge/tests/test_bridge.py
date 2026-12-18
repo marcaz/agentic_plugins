@@ -182,6 +182,13 @@ class Guard(unittest.TestCase):
         self.assertFalse(box[0]["ok"])
         self.assertFalse(b.pending)
 
+    def test_project_handshake_isolation(self):
+        hello = dict(kind="hello", info=dict(INFO, extension="1.0.0-rc.5"))
+        self.assertTrue(server.matches_project(hello, "project"))
+        self.assertFalse(server.matches_project(dict(kind="hello", info=INFO), "project"))
+        for msg in (hello, None, {}, dict(kind="hello", info={}), dict(kind="res", info=INFO)):
+            self.assertFalse(server.matches_project(msg, "another"))
+
     def test_exact_pours(self):
         raw = board()
         raw["pours"] = [dict(PrimitiveId="p", Net="A", PrimitiveLock=False)]

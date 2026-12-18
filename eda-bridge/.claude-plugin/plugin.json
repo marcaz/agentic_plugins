@@ -1,6 +1,6 @@
 {
   "name": "eda-bridge",
-  "version": "1.0.0-rc.1",
+  "version": "1.0.0-rc.5",
   "description": "Plan and verify multi-sheet EasyEDA Pro circuits, check device evidence, review transfers and edit schematics and PCBs through a local bridge.",
   "author": {
     "name": "marcaz"

@@ -115,10 +115,13 @@ def inspect_device(rpc, device):
     fp = _binding(item, "footprint", r)
     d["symbols"] = []
     if sym:
-        for unit in _units(item, r):
+        units = _units(item, r)
+        for unit in units:
             args = list(_id(sym)) + ([unit] if unit else [])
             geo = r.read(rpc, "lib_Symbol.getGeometry", args)
             if isinstance(geo, dict):
+                if "subPartName" not in geo and unit and len(units) == 1 and _id(sym)[0] == geo.get("uuid"):
+                    geo = dict(geo, subPartName=unit)
                 if geo.get("subPartName", "") != unit:
                     r.failures.append(f"Unexpected geometry returned for unit {unit}")
                 d["symbols"].append({"libraryUuid": sym["libraryUuid"], **geo})

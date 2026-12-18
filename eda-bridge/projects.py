@@ -91,6 +91,11 @@ def _checked(snapshot):
 
 def _normalized(kind, row):
     obj = _without(row, "id")
+    if (kind == "graphics" and row.get("type") == "Attribute"
+            and row.get("key") in ("@Create Time", "@Update Time", "@Create Date", "@Update Date")
+            and row.get("bounds") == [0, 0, 0, 0]):
+        # A restore regenerates non-rendered title block timestamps.
+        obj.pop("text", None)
     if kind == "components":
         obj["pins"] = sorted(row["pins"], key=lambda p: p["number"])
     return obj
@@ -115,6 +120,15 @@ def _canonical(snapshot):
             oid = obj if isinstance(obj, str) else obj["primitiveId"]
             sheet = None if isinstance(obj, str) else obj.get("sheet")
             matches = [v for v in objects[oid] if sheet is None or v[0] == ids[sheet]]
+            if not matches and isinstance(obj, dict) and sheet in ids and obj.get("designator") and obj.get("name"):
+                # 4.1 reports component pins as "<primitiveId>-<pinId>".
+                for page in snapshot["pages"]:
+                    if page["id"] != sheet:
+                        continue
+                    for part in page["components"]:
+                        if (part["ref"] == obj["designator"] and oid.startswith(part["id"]+"-")
+                                and any(pin["number"] == obj["name"] for pin in part["pins"])):
+                            matches.append((ids[sheet], "pin", part["ref"], obj["name"]))
             _require(len(matches) == 1, f"unresolved ERC primitive {oid}")
             detail = {} if isinstance(obj, str) else _without(obj, "primitiveId", "sheet")
             refs.append([matches[0], detail])
@@ -155,6 +169,14 @@ def _delta(left, right):
                 removed=list(map(json.loads, sorted((a - b).elements()))))
 
 
+def _individual_findings(rows):
+    # EasyEDA groups every floating pin in one finding. Connecting one pin
+    # resolves only that member. Keep relational errors grouped.
+    return [entry for row in rows for entry in (
+        [dict(row, primitives=[pin]) for pin in row["primitives"]]
+        if row.get("rule") == "CHECKFLOATPIN" and row["primitives"] else [row])]
+
+
 def diff(before, after):
     """Compare by stable identity within a project, by semantic properties across copies."""
     try:
@@ -192,6 +214,7 @@ def diff(before, after):
                     pins.append(dict(page=page, ref=ref, number=number, before=a.get((ref, number)),
                                      after=b.get((ref, number))))
         x, y = (s["erc"]["findings"] if same else _canonical(s)["findings"] for s in (before, after))
+        x, y = _individual_findings(x), _individual_findings(y)
         erc = _delta(x, y)
         remaining = Counter(map(_json, x)) & Counter(map(_json, y))
         return dict(outcome="changed" if changes or any(erc.values()) else "unchanged",
@@ -226,12 +249,8 @@ def _expand(snapshot, request):
     return shot, pages, steps
 
 
-def _touches(line, x, y):
-    if isinstance(line[0], list):
-        return any(_touches(part, x, y) for part in line)
-    return any((a == c == x and min(b, d) <= y <= max(b, d))
-               or (b == d == y and min(a, c) <= x <= max(a, c))
-               for a, b, c, d in (line[i:i+4] for i in range(0, len(line)-2, 2)))
+def _touches(wire, x, y):
+    return any(a <= x <= c and b <= y <= d for a, b, c, d in circuit._segments(wire))
 
 
 def _groups(pages):
@@ -272,7 +291,7 @@ def _attach(pages, request, steps, changes):
             _require(not any(a <= x <= c and b <= y <= d for a, b, c, d in page["obstacles"]),
                      "marker conflicts with an obstacle")
             taken.add((pid, x, y))
-            hits = [w["net"] for w in wires[pid] if _touches(w["line"], x, y)]
+            hits = [w["net"] for w in wires[pid] if _touches(w, x, y)]
             contacts = [(ref, p) for ref, p in pins[pid] if (p["x"], p["y"]) == (x, y)]
             _require(len(contacts) <= 1, "ambiguous marker contact")
             for ref, p in contacts:

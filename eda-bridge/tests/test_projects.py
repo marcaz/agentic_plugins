@@ -181,6 +181,17 @@ class Projects(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "ambiguous"):
             projects.match(self.before, self.original)
 
+    def test_floating_pins_are_independent_but_relational_findings_stay_grouped(self):
+        before = copy.deepcopy(self.before)
+        after = copy.deepcopy(self.before)
+        for rule, count in (("CHECKFLOATPIN", 0), ("OUT-OUT", 1)):
+            for shot, ids in ((before, ["a", "b"]), (after, ["b"])):
+                shot["erc"] = dict(outcome="violations", findings=[
+                    dict(type="warn", rule=rule, primitives=ids)])
+            report = projects.diff(before, after)
+            self.assertEqual(len(report["erc"]["added"]), count)
+            self.assertEqual(len(report["erc"]["removed"]), 1)
+
     def test_existing_error_and_added_warning(self):
         for shot in (self.before, self.original, self.after):
             page = shot["pages"][0]
@@ -194,6 +205,17 @@ class Projects(unittest.TestCase):
             self.transfer()
         self.plan = projects.plan(self.before, dict(request(), reviewWarnings=[warning]))
         self.transfer()
+
+    def test_erc_pin_ids_in_separate_copies(self):
+        for shot in (self.before, self.original):
+            page = shot["pages"][0]
+            ref = dict(primitiveId=page["components"][0]["id"]+"-e7", sheet=page["id"],
+                       designator="U1", name="2")
+            shot["erc"] = dict(outcome="violations", findings=[dict(type="warn", rule="float", primitives=[ref])])
+        projects.match(self.before, self.original)
+        ref["name"] = "9"
+        with self.assertRaises(ValueError):
+            projects.match(self.before, self.original)
 
     def test_interruption_requires_readback(self):
         with tempfile.TemporaryDirectory() as tmp:

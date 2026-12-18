@@ -66,7 +66,16 @@ def _segments(wire):
         _require(len(_array(path)) >= 4 and len(path) % 2 == 0, "malformed wire")
         values = list(map(_number, path))
         points = list(zip(values[::2], values[1::2]))
-        for a, b in zip(points, points[1:]):
+        # EasyEDA packs flat readbacks as independent endpoint pairs. Generated
+        # routes have no primitive ID and always use a strict continuous path.
+        observed = "id" in wire
+        packed = (observed and path is line and len(points) % 2 == 0
+                  and all(a != b for a, b in zip(points[::2], points[1::2])))
+        if observed and len(set(points)) == 1:
+            yield _box(points[0], points[0])
+        for a, b in zip(points[::2] if packed else points, points[1::2] if packed else points[1:]):
+            if observed and a == b:
+                continue
             _require((a[0] == b[0]) != (a[1] == b[1]), "expected nonzero orthogonal segment")
             yield _box(a, b)
 
@@ -415,6 +424,28 @@ def _wire_delta(page, actual):
         return "wire path, vertex or net mismatch"
 
 
+def _without_generated_labels(page, actual):
+    """Only new, editor-owned annotations of reviewed objects may be added."""
+    old = {g["id"] for g in page.get("graphics", [])}
+    new_refs = {c["ref"] for c in page["components"] if "id" not in c}
+    added = {c["id"]: c for c in actual["components"] if c["ref"] in new_refs}
+    nets = {w["net"] for w in page["wires"] if "id" not in w}
+    owners = {w["id"]: w["net"] for w in actual["wires"] if w["net"] in nets}
+    if not added and not owners:
+        return actual
+    result = deepcopy(actual)
+    for g in actual.get("graphics", []):
+        owner = g.get("owner")
+        if g["id"] in old or g.get("type") != "Attribute" or not owner:
+            continue
+        if ((owner in owners and g.get("text") == owners[owner]) or
+                (owner in added and g.get("key") in ("Designator", "Name", "Value") and
+                 g.get("text") in (added[owner]["ref"], added[owner].get("name"), "={Value}"))):
+            result["graphics"].remove(g)
+            result["obstacles"].remove(g["bounds"])
+    return result
+
+
 def verify(before, after, plan):
     """Verify geometry and pin intent, independently of any electrical rules check."""
     issues = []
@@ -426,6 +457,7 @@ def verify(before, after, plan):
             return dict(outcome="failed", issues=["project, session or page set changed"])
         for page_id, page in expected.items():
             actual = observed[page_id]
+            actual = _without_generated_labels(page, actual)
             if _without(page, "components", "wires") != _without(actual, "components", "wires"):
                 issues.append(f"{page_id}: page metadata or obstacles changed")
             components = _index(actual["components"], "ref")

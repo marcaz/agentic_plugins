@@ -17,7 +17,7 @@
       "name": "eda-bridge",
       "source": "./eda-bridge",
       "description": "Plan and verify multi-sheet EasyEDA Pro circuits, check device evidence, review transfers and edit schematics and PCBs through a local bridge.",
-      "version": "1.0.0-rc.1"
+      "version": "1.0.0-rc.5"
     },
     {
       "name": "kicad-layout",

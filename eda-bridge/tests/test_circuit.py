@@ -175,6 +175,14 @@ class CircuitTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             circuit.plan(self.before, self.spec)
 
+    def test_packed_editor_lines_and_zero_length_points(self):
+        wire = dict(id="w", net="A", line=[0,0,10,0,10,0,10,10,0,0,0,-10])
+        self.assertEqual(list(circuit._segments(wire)), [(0,0,10,0),(10,0,10,10),(0,-10,0,0)])
+        self.assertEqual(list(circuit._segments(dict(wire,line=[1,1,1,1]))), [(1,1,1,1)])
+        self.assertEqual(list(circuit._segments(dict(wire,line=[[0,0,0,0,10,0]]))), [(0,0,10,0)])
+        with self.assertRaises(ValueError):
+            list(circuit._segments(dict(line=wire["line"])))
+
     def test_existing_paths_and_protected_wires(self):
         self.controller["pins"][0]["net"] = "DATA"
         self.resistor["pins"][0]["net"] = "DATA"

@@ -157,7 +157,7 @@ def cmd_workflow(a):
             raise ValueError("journal and output must use different paths")
         if a.cmd=="project-apply":
             status = _http("/status")
-            if status.get("server")!="1.0.0-rc.1" or status.get("protocol")!=2:
+            if status.get("server")!="1.0.0-rc.5" or status.get("protocol")!=2:
                 raise ValueError("project editing requires the matching server")
         result = automation.run(a, rpc) if getattr(a,"automation",False) else workflow.execute(a, _http, rpc)
         if getattr(a, "out", None) and a.cmd != "circuit-preview":

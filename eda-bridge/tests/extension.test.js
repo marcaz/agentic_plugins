@@ -168,6 +168,25 @@ test("verify new and merged schematic wire paths",async()=>{
     assert.equal(reply.result[0].status,"completed",reply.result[0].error);
   }
 });
+test("native repeated vertices, point markers and packed branches never relax new paths",async()=>{
+  const {wires,prepare,applySheet,eda}=await schematic();
+  wires.a.Line=[0,0,10,0,10,0,10,10,0,0,0,-10];
+  wires.b.Line=[[30,0,30,0,40,0]];
+  wires.c.Line=[40,40,40,40];
+  const before=JSON.stringify(wires);
+  for(const line of [[10,30,10,30],[10,30,10,30,20,30],[0,30,10,40],[40,30,40,50],[5,-5,5,0]]) {
+    assert.equal((await prepare({...wire,line})).ok,false);
+  }
+  const preview=await prepare(wire);
+  assert.equal(preview.ok,true,preview.error);
+  assert.equal(JSON.stringify(wires),before);
+  eda.sch_PrimitiveWire.create=()=>wires.new={PrimitiveId:"new",Net:"DATA",Line:[10,30,20,30,20,30,20,40]};
+  const result=await applySheet(preview.result);
+  assert.equal(result.result[0].status,"completed",result.result[0].error);
+  wires.a.Line=[0,0,1,1];
+  assert.equal((await prepare({...wire,line:[50,50,60,50]})).ok,false);
+});
+
 test("rename exact wires, handle propagation and confirm pin nets",async()=>{
   for(const propagate of [true,false]) {
     const {eda,state,wires,prepare,applySheet}=await schematic();
@@ -300,5 +319,53 @@ test("incomplete page, unready tab, missing capability and drift block project w
     }
     assert.equal(reply.ok,false,fault);
     assert.equal(state.writes,0);
+  }
+});
+
+test("v4 inventories component ports without the v5 collection, v5 fails closed",async()=>{
+  const {eda,call}=await projectEditor();
+  delete eda.sch_PrimitiveGenericPort;
+  eda.sys_Environment.getEditorCurrentVersion=()=>"4.1.128";
+  assert.equal((await call({op:"project_snapshot"})).result.coverage,"complete");
+  eda.sys_Environment.getEditorCurrentVersion=()=>"5.0.0";
+  assert.equal((await call({op:"project_snapshot"})).result.coverage,"partial");
+});
+test("verify project-local part IDs against independently retrieved library pins",async()=>{
+  for (const mismatch of [false,true]) {
+    const {eda,prepare,applySheet}=await schematic();
+    const cls=eda.sch_PrimitiveComponent, create=cls.create;
+    cls.create=(...args)=>Object.assign(create(...args),{Designator:"R10",Manufacturer:"EX",ManufacturerId:"A",
+      SupplierId:"C1",Component:{libraryUuid:"lib",uuid:"local",name:"device"},Symbol:{uuid:"s"},Footprint:{uuid:"f"}});
+    cls.getAllPinsByPrimitiveId=()=>[{PinNumber:"1",PinName:"P"}];
+    eda.lib_Device={get:()=>({uuid:"dev",libraryUuid:"lib",name:"device",subPartNames:[],
+      property:{manufacturer:"EX",manufacturerId:"A",supplierId:"C1"},association:{symbol:{uuid:"source",libraryUuid:"lib"}}})};
+    eda.lib_Symbol={getGeometry:()=>({uuid:"source",pins:[{pinNumber:mismatch?"2":"1",pinName:"P"}]})};
+    const reply=await applySheet((await prepare(place)).result);
+    assert.equal(reply.result[0].status,mismatch?"uncertain":"completed");
+  }
+});
+
+test("ignore non-rendered metadata but keep visible attribute owners and bounds",async()=>{
+  const {eda,call}=await projectEditor();
+  eda.sch_PrimitiveAttribute.getAll=()=>[
+    {PrimitiveId:"hidden",X:null,Y:null,KeyVisible:null,ValueVisible:null,Value:"timestamp"},
+    {PrimitiveId:"visible",X:4,Y:10,ValueVisible:true,Value:"R1",Key:"Designator",ParentPrimitiveId:"r"}];
+  eda.sch_Primitive={getPrimitivesBBox:()=>({minX:4,minY:10,maxX:8,maxY:14})};
+  const page=(await call({op:"project_snapshot"})).result.pages[0];
+  assert.equal(page.graphics.length,1);
+  assert.equal(page.graphics[0].owner,"r");
+  assert.deepEqual(page.obstacles,[[4,10,8,14]]);
+});
+
+test("an omitted optional native ERC field survives a JSON round trip but a changed rule blocks review",async()=>{
+  for(const changed of [false,true]) {
+    const {eda,call,plan,apply,state}=await projectEditor();
+    const warning={type:"warn",rule:"CHECKFLOATPIN",net:undefined,primitives:[{primitiveId:"x",name:undefined}]};
+    eda.sch_Drc.check=()=>[warning];
+    plan.rules=(await call({op:"project_snapshot"})).result.rules;
+    if(changed) warning.rule="different";
+    const reply=await apply();
+    assert.equal(reply.ok,!changed,reply.error);
+    assert.equal(state.approvals,changed?0:1);
   }
 });
