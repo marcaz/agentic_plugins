@@ -2,22 +2,16 @@
 
 For automatic repairs, reviewed live application and the shared Claude and Codex interface, use the [KiCad repair toolkit](../kicad-toolkit/README.md). The commands below document the older standalone workflow.
 
-Run these commands from the repository root in PowerShell. Claude and Codex can use the same commands and JSON. The read-only audit sees live IPC state. File-based evaluation sees the **saved** project, so resolve any unsaved edits before comparing the two.
+Run these commands from the repository root in PowerShell. Claude and Codex can use the same commands and JSON. File-based evaluation uses the **saved** project.
 
 ## Inspect
 
 ```powershell
-& .\kicad-pilot\.venv\Scripts\python.exe -B .\kicad-pilot\audit_board.py
-& .\kicad-pilot\.venv\Scripts\python.exe -B .\kicad-pilot\audit_board.py --compact --review
 $python = 'C:\Program Files\KiCad\10.0\bin\python.exe'
 $tool = '.\kicad-layout\kit\repair.py'
 & $python -B $tool --benchmark
 & $python -B .\kicad-layout\kit\test_repair.py
 ```
-
-The first command requires an open PCB, enabled KiCad API and a saved project. It checks the live snapshot against the saved project rules and reports open endpoints, dangling items, locks, DRC counts and router parser coverage. It doesn't check schematic parity. Copied snapshots may lack project-local footprint libraries, so review library warnings in the original project.
-
-Use `--compact` for counts by net and `--review` to run placement, congestion, power rail and decoupling estimates. The latter uses saved schematic data and samples at most five entries per top-level list. Ask the named MCP tool for the detailed findings before acting.
 
 The benchmark needs only KiCad 10.0.8 with its Windows demo projects. It splits a signal track, removes 1 mm, requires a new open, reconnects the gap and merges the resulting straight run. It compares geometry and DRC identities with the original demo. An older mixer revision or different UUIDs may require a new fixture.
 

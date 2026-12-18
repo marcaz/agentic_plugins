@@ -11,7 +11,6 @@ A Claude Code & Claude Desktop plugin marketplace repository hosting autonomous 
 | **`kicad-layout`** | `0.2.1` | [`./kicad-layout`](./kicad-layout) | Lay out and autoroute a KiCad 10 board section by section with KiCadRoutingTools, reusing a tested reference board, with a live layer monitor, replay and MP4 export. Bundles the `kicad_layout_kit` scripts. |
 | **`easyeda-cli`** | `0.1.0` | [`./easyeda-cli`](./easyeda-cli) | Design PCBs in EasyEDA Pro through its built-in CLI: project, modular schematic, PCB layout, DRC to zero, manufacturing files with a build report, JLCPCB order URL (you review and pay). Registers the `easyeda-pro --mcp stdio` server too. Needs the EasyEDA Pro desktop client 4.1.128+ and Node 18+. |
 | **`bomprice`** | `0.1.1` | [`./electronics_BOM_tool`](./electronics_BOM_tool/README.md) | Component prices, stock, lead times and lifecycle from DigiKey and Mouser (Nexar/Octopart on request) for part numbers or an Altium BOM, with price history. Asks for your API keys at install and keeps them in Claude Code's credential store. Needs `uv`. |
-| **`kicad-pilot`** | `0.1.2` | [`./kicad-pilot-plugin`](./kicad-pilot-plugin/README.md) | Registers the kicad-pilot live KiCad MCP server and the kicad-toolkit repair MCP server from your local checkout. Run `kicad-pilot/install.ps1` first, then `/kicad-pilot:check-setup`. |
 | **`gemcad`** | `0.6.10` | [`./gemcad`](./gemcad/UPSTREAM.md) | Google DeepMind's CAD and Simulation MCP server: mechanical and electrical CAD, FEA, CFD, thermal and circuit simulation, STEP/DFM checks, COTS parts, 3D viewer. **Proprietary** (Google Antigravity ToS), kept for private use only; do not make this repository public with it inside. Needs Node and Python 3.10–3.13. |
 | **`firmware-pio`** | `0.1.0` | [`./firmware-pio`](./firmware-pio/README.md) | PlatformIO firmware: `platformio.ini`, build, unit tests, upload and serial monitor for ESP32, STM32, RP2040 and AVR, plus a firmware-engineer agent. Flashing and monitoring always ask first. Adapted from o2scale/electronics-agent-kit (MIT). |
 
@@ -25,12 +24,6 @@ Notes for `kicad-happy` (reviewed 2026-12-16):
 - **Python:** it runs `python3` and needs Python 3.10+. On Windows, make sure `python3` is not the Microsoft Store stub (Settings > Apps > Advanced app settings > App execution aliases).
 - **Prices and stock:** use `bomprice`. kicad-happy's DigiKey and Mouser skills only work if you set their keys as environment variables, and none are passed to it by default. Don't follow the `export $(grep … secrets.env)` or curl-with-secrets examples in its DigiKey skill: they put keys into shell history and transcripts.
 - **Updating:** check the [release notes](https://github.com/aklofas/kicad-happy/releases), change `ref` in `.claude-plugin/marketplace.json`, then `/plugin marketplace update agentic-plugins`.
-
-### Bundled tools
-
-| Tool | Path | Description |
-| :--- | :--- | :--- |
-| **`kicad-pilot`** | [`./kicad-pilot`](./kicad-pilot) | KiCad 9/10 MCP server (about 87 tools: inspect, audit, place, route, DRC/ERC, JLCPCB export) that edits the open board live over KiCad IPC. Third-party ([Ssbullock/kicad-pilot](https://github.com/Ssbullock/kicad-pilot)), vendored as a git subtree. Install and update steps: [`kicad-pilot/UPSTREAM.md`](./kicad-pilot/UPSTREAM.md). Registered in Claude by the `kicad-pilot` plugin. |
 
 ---
 
@@ -89,7 +82,6 @@ claude plugin install teamwork@agentic-plugins
 ## Quick Usage
 
 For an existing routed board on Windows, start with the [KiCad repair toolkit](kicad-toolkit/README.md).
-The [Pilot assessment](kicad-pilot/AUDIT.md) covers the bundled MCP tools and upstream compatibility.
 
 Start a full multi-agent Teamwork run (includes Phase 0 requirements interview):
 ```text
@@ -123,16 +115,6 @@ Then import `eda-bridge/fc_eda_bridge.eext` into EasyEDA Pro once (Advanced → 
 ```
 
 Claude Code asks for your DigiKey, Mouser and optional Nexar keys when you install it. See [`electronics_BOM_tool/README.md`](./electronics_BOM_tool/README.md).
-
-### kicad-pilot
-
-Run `kicad-pilot\install.ps1` in your clone first, then:
-
-```text
-/plugin install kicad-pilot@agentic-plugins
-```
-
-Enter your clone's folder when asked, then run `/kicad-pilot:check-setup` to confirm the settings and that both servers start. See [`kicad-pilot-plugin/README.md`](./kicad-pilot-plugin/README.md).
 
 ### gemcad
 
@@ -173,12 +155,3 @@ Then ask Claude to lay out or autoroute a KiCad board. Needs KiCad 10 and KiCadR
 ```
 
 Then start EasyEDA Pro (logged in) and ask Claude for a new board, or run `/easyeda-cli:new-board <description>`. Needs Node 18+ on PATH. See [`easyeda-cli/README.md`](./easyeda-cli/README.md).
-
-### kicad-pilot (MCP server)
-
-```powershell
-.\kicad-pilot\install.ps1
-claude mcp add kicad-pilot --scope user -- E:/VTProjects/agentic_plugins/kicad-pilot/.venv/Scripts/python.exe E:/VTProjects/agentic_plugins/kicad-pilot/mcp_server.py
-```
-
-Enable the KiCad API in KiCad (Preferences → Plugins). See [`kicad-pilot/UPSTREAM.md`](./kicad-pilot/UPSTREAM.md).

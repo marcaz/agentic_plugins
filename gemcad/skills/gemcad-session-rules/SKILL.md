@@ -12,7 +12,7 @@ Adapted from GemCAD's always-on `rules/AGENTS.md` (Google DeepMind). In Claude C
 tools are in use, not in every session.
 
 **Routing within this repository's plugins.** For KiCad 10 routing, repair or live board edits use the
-`kicad-layout` skills and the `kicad-pilot` / `kicad-toolkit` MCP servers. For Altium use the `altium-*` skills.
+`kicad-layout` skills and the `kicad-toolkit` MCP server. For Altium use the `altium-*` skills.
 For EasyEDA Pro use `easyeda-cli` / `eda-bridge`. For part prices, stock and lead times use `bomprice`. Use GemCAD
 for mechanical CAD, simulation (FEA, CFD, thermal, SPICE/SI), STEP checks and the tools above it does not cover.
 

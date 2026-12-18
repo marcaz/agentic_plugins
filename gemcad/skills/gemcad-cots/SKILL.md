@@ -14,7 +14,7 @@ metadata:
 
 # GemCAD COTS Catalog, Parametric Hardware & Local Ingest (`gemcad-cots`)
 
-> **In this repository:** for KiCad 10 routing, repair or live edits use `kicad-layout` / `kicad-pilot`; for Altium use the `altium-*` skills; for part prices and stock use `bomprice`.
+> **In this repository:** for KiCad 10 routing, repair or live edits use `kicad-layout`; for Altium use the `altium-*` skills; for part prices and stock use `bomprice`.
 
 
 

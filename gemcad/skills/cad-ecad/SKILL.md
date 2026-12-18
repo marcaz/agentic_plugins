@@ -11,7 +11,7 @@ metadata:
 
 # PCB & Schematic ECAD (`cad-ecad`)
 
-> **In this repository:** for KiCad 10 routing, repair or live edits use `kicad-layout` / `kicad-pilot`; for Altium use the `altium-*` skills; for part prices and stock use `bomprice`.
+> **In this repository:** for KiCad 10 routing, repair or live edits use `kicad-layout`; for Altium use the `altium-*` skills; for part prices and stock use `bomprice`.
 
 
 Call `gemcad_status()` first to detect live sessions, paired hosts, and

@@ -12,7 +12,7 @@ Two files in this plugin are adapted from
 
 Left out on purpose: the schematic, PCB, verification and BOM agents, the `kicad-cli` and `kicad-file-format`
 skills, the workflows, and the TypeScript KiCad IPC client. Other plugins in this repository (`kicad-layout`,
-`kicad-pilot`, `bomprice`, `easyeda-cli`) already cover them, and the client does not work yet.
+`bomprice`, `easyeda-cli`) already cover them, and the client does not work yet.
 
 ## Updating
 
