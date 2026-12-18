@@ -6,10 +6,11 @@ var edaEsbuildExportName = (() => {
   const VERSION = "1.0.0-rc.5";
   // Server reads this JSON catalog too. Only apply_plan can execute writes.
   const POLICY = {
-    "read": ["project_scan", "project_snapshot", "schematic_plan", "ping", "info", "dump_pcb", "list_api", "call", "invoke"],
+    "read": ["project_scan", "project_snapshot", "schematic_plan", "ping", "info", "dump_pcb", "list_api", "call", "invoke",
+      "board_inventory", "pcb_scoped_read", "pcb_netlist", "sheet_state"],
     "geometry": ["apply_plan", "set_net", "repour", "modify", "create", "delete", "rebuildCopperRegion"],
     "selection": ["select", "clearSelected", "selectNet", "setSelectedPrimitives"],
-    "lifecycle": ["save", "saveDocument", "openDocument", "closeDocument"],
+    "lifecycle": ["save", "saveDocument", "openDocument", "closeDocument", "activateDocument"],
     "rules": ["saveRuleConfiguration", "overwriteCurrentRuleConfiguration", "overwriteNetRules"],
     "paths": ["lib_Device.search","lib_Device.getByLcscIds","lib_Device.get","lib_Symbol.getGeometry",
       "lib_Footprint.getGeometry","sch_Primitive.getPrimitivesBBox","sch_PrimitiveAttribute.getAll","sch_Drc.check","sch_PrimitiveComponent.get", "sch_PrimitiveComponent.getAll",
@@ -22,7 +23,18 @@ var edaEsbuildExportName = (() => {
       "pcb_SelectControl.getAllSelectedPrimitives_PrimitiveId", "pcb_Primitive.findPrimitives",
       "pcb_Primitive.getPrimitiveByPrimitiveId", "pcb_Primitive.getPrimitiveTypeByPrimitiveId",
       "pcb_Primitive.getPrimitivesByPrimitiveId", "pcb_PrimitiveComponent.getAllPinsByPrimitiveId",
-      "dmt_SelectControl.getCurrentDocumentInfo", "sys_Environment.getEditorCurrentVersion"],
+      "dmt_SelectControl.getCurrentDocumentInfo", "sys_Environment.getEditorCurrentVersion",
+      "dmt_Pcb.getAllPcbsInfo", "dmt_Board.getAllBoardsInfo", "dmt_Schematic.getAllSchematicsInfo",
+      "dmt_Schematic.getAllSchematicPagesInfo", "dmt_Project.getCurrentProjectInfo",
+      "dmt_EditorControl.getSplitScreenTree",
+      "sch_PrimitiveText.get", "sch_PrimitiveText.getAll",
+      "lib_Footprint.get", "lib_Footprint.getDocumentSource",
+      "lib_LibrariesList.getProjectLibraryUuid", "lib_LibrariesList.getSystemLibraryUuid",
+      "lib_LibrariesList.getPersonalLibraryUuid"],
+    "guarded": ["sch_PrimitiveText.modify", "sch_PrimitivePin.modify", "sch_PrimitiveWire.create",
+      "sch_PrimitiveWire.modify", "sch_PrimitiveWire.delete", "sch_PrimitiveComponent.modify"],
+    "scopedNavigation": ["dmt_EditorControl.openDocument", "dmt_EditorControl.activateDocument",
+      "dmt_EditorControl.waitForDocumentReady"],
     "getter": "^pcb_Primitive[A-Za-z]+[.](get|getAll|getAllPrimitiveId)$",
     "instance": "^(getState_[A-Za-z0-9_]+|getCopperRegion|isAsync)$"
   };
@@ -595,7 +607,8 @@ var edaEsbuildExportName = (() => {
 
   async function readPage(meta, ctx, deadline) {
     const e = api(), state = await sheetState(ctx,deadline);
-    const page = {...meta,components:[],wires:[],ports:[],flags:[],obstacles:[],graphics:[],coverage:"complete"};
+    const page = {...meta,components:[],wires:[],ports:[],flags:[],obstacles:[],graphics:[],coverage:"complete",
+      annotationCoverage:{Text:"complete",Attribute:"complete",nc:"complete"}};
     for (const [id,c] of Object.entries(state.components)) {
       const {X:x,Y:y,Rotation:rotation,Mirror:mirror,Designator:ref} = c;
       const bounds = await box(id);
@@ -624,7 +637,10 @@ var edaEsbuildExportName = (() => {
         const number = p.PinNumber, net = state.pins[JSON.stringify([ref,number])];
         if (!textId(number) || ![p.X,p.Y].every(Number.isFinite) ||
             (typeof net!=="string" && p.NoConnected!==true)) throw new Error("unresolved pin "+ref+"."+number);
-        return {number,name:p.PinName || "",x:p.X,y:p.Y,net:net ?? "",nc:p.NoConnected===true};
+        // NoConnected is tri-state: a missing or non-boolean value is unknown, never false.
+        const nc = typeof p.NoConnected==="boolean" ? p.NoConnected : "unknown";
+        if (nc==="unknown") page.annotationCoverage.nc = "partial";
+        return {number,name:p.PinName || "",x:p.X,y:p.Y,net:net ?? "",nc};
       }).sort((a,b)=>a.number.localeCompare(b.number));
       const numbers = new Set(pins.map(p=>p.number));
       if (numbers.size!==pins.length || Object.keys(state.pins).some(k=>{
@@ -657,7 +673,18 @@ var edaEsbuildExportName = (() => {
         const bounds = await box(id);
         if (type==="Attribute" && obj.KeyVisible==null && obj.ValueVisible==null &&
             (obj.X==null || obj.Y==null) && bounds.every(v=>v===0)) continue;
-        const graphic={id,type,bounds,text:obj.Text ?? obj.Value};
+        // Native Text state is Content. Unicode and line breaks are kept verbatim.
+        const content = obj.Content ?? obj.Text ?? obj.Value;
+        const graphic={id,type,bounds,text:content};
+        if (type==="Text") {
+          if (typeof content!=="string") {
+            graphic.text = null;
+            page.annotationCoverage.Text = "partial";
+          }
+          Object.assign(graphic,{x:obj.X,y:obj.Y,rotation:obj.Rotation,style:{color:obj.TextColor,font:obj.FontName,
+            size:obj.FontSize,bold:obj.Bold,italic:obj.Italic,underline:obj.UnderLine,align:obj.AlignMode}});
+        }
+        if (type==="Attribute" && typeof content!=="string" && content!==null) page.annotationCoverage.Attribute = "partial";
         if (type==="Attribute" && textId(obj.ParentPrimitiveId)) {
           graphic.owner=obj.ParentPrimitiveId;
           graphic.key=obj.Key;
@@ -896,6 +923,7 @@ var edaEsbuildExportName = (() => {
       throw new Error("missing scope or recovery point");
     if (plan.kind === "project-begin") return beginRun(plan,deadline);
     if (plan.kind === "schematic") return applySchematic(plan, deadline);
+    if (plan.kind === "sheet-edit") return applySheetEdit(plan, deadline);
     await check(expected, deadline);
     const ids = new Set();
     const preview = [];
@@ -955,6 +983,580 @@ var edaEsbuildExportName = (() => {
     return report;
   }
 
+  // ---------- rc.6 read operations ----------
+  const ser = x => x === undefined ? undefined : serialized(x);
+  const omit = (obj, key) => { const out = {...obj}; delete out[key]; return out; };
+
+  // Sheet state for guarded edits: sheetState plus part pin rows and Text primitives.
+  async function editState(expected, deadline) {
+    const base = await sheetState(expected, deadline), e = api();
+    const pinRows = Object.create(null), coverage = {texts:"complete", pinRows:"complete", nc:"complete"};
+    for (const [id,c] of Object.entries(base.components)) {
+      if (c.ComponentType !== "part") continue;
+      const rows = ser(await safe(() => e.sch_PrimitiveComponent.getAllPinsByPrimitiveId(id)));
+      if (!Array.isArray(rows) || invalid(rows)) {
+        coverage.pinRows = coverage.nc = "partial";
+        continue;
+      }
+      pinRows[id] = rows;
+      // Rows are kept verbatim; a non-boolean NoConnected is unknown, never false.
+      if (rows.some(r => typeof r?.NoConnected !== "boolean")) coverage.nc = "partial";
+    }
+    let texts = Object.create(null);
+    if (typeof e.sch_PrimitiveText?.getAll !== "function") coverage.texts = "unavailable";
+    else {
+      try { texts = indexed(ser(await e.sch_PrimitiveText.getAll())); }
+      catch (err) { texts = Object.create(null); coverage.texts = "unavailable"; }
+    }
+    await check(expected, deadline, 1);
+    return {components:base.components, wires:base.wires, pins:base.pins, pinRows, texts, coverage};
+  }
+
+  async function sheetStateOp() {
+    const expected = serialized(await context());
+    if (expected.type !== 1 || !expected.project || !expected.session)
+      throw new Error("Open a schematic page before reading sheet state");
+    return {context:expected, ...await editState(expected, Date.now()+120000)};
+  }
+
+  function splitScreenTabs(tree) {
+    if (!record(tree)) throw new Error("no editor split-screen tree");
+    const rows = [];
+    const walk = node => {
+      if (!record(node)) throw new Error("invalid split-screen node");
+      for (const t of Array.isArray(node.tabs) ? node.tabs : [])
+        rows.push({tabId:t?.tabId ?? null, title:t?.title ?? null, documentType:t?.documentType ?? null, splitScreenId:node.id ?? null});
+      for (const child of Array.isArray(node.children) ? node.children : []) walk(child);
+    };
+    walk(tree);
+    return rows;
+  }
+
+  // Read-only project, board, document and tab inventory. Never navigates.
+  async function boardInventory() {
+    const e = api(), live = serialized(await context());
+    const info = ser(await safe(() => e.dmt_Project.getCurrentProjectInfo()));
+    const uuid = textId(info?.uuid) ? info.uuid : null;
+    const project = {uuid, name:info?.friendlyName ?? info?.name ?? null};
+    const list = d => { if (!Array.isArray(d)) throw new Error("invalid list"); return d; };
+    async function section(path, rowsOf, owned) {
+      const [ns,fn] = path.split(".");
+      if (typeof e[ns]?.[fn] !== "function") return {state:"unavailable", rows:[], reason:"missing "+path};
+      const raw = ser(await safe(() => e[ns][fn]()));
+      if (raw && raw.__error) return {state:"error", rows:[], reason:raw.__error};
+      let rows;
+      try { rows = rowsOf(raw); } catch (err) { return {state:"error", rows:[], reason:errText(err)}; }
+      const foreign = owned ? raw.filter(x => !uuid || x?.parentProjectUuid !== uuid).length : 0;
+      return foreign ? {state:"error", rows, reason:foreign+" row(s) outside the current project"} : {state:"complete", rows};
+    }
+    const boards = await section("dmt_Board.getAllBoardsInfo", d => list(d).map(b =>
+      ({name:b?.name ?? null, schematic:b?.schematic?.uuid ?? null, pcb:b?.pcb?.uuid ?? null})), true);
+    const pcbs = await section("dmt_Pcb.getAllPcbsInfo", d => list(d).map(p => ({uuid:p?.uuid ?? null, name:p?.name ?? null,
+      parentBoardName:p?.parentBoardName ?? null, parentProjectUuid:p?.parentProjectUuid ?? null})), true);
+    const schematics = await section("dmt_Schematic.getAllSchematicsInfo", d => list(d).map(s => {
+      if (!Array.isArray(s?.page)) throw new Error("incomplete schematic page list");
+      return {uuid:s.uuid ?? null, name:s.name ?? null, parentBoardName:s.parentBoardName ?? null,
+        pages:s.page.map(p => ({uuid:p?.uuid ?? null, name:p?.name ?? null}))};
+    }), true);
+    const tabs = await section("dmt_EditorControl.getSplitScreenTree", splitScreenTabs, false);
+    tabs.active = live.tab ?? null;
+    if (!equal(live, serialized(await context()))) throw new Error("document changed during board_inventory");
+    return {project, session:live.session, live, boards, pcbs, schematics, tabs};
+  }
+
+  function netlistParams(format = "EasyEDA", timeoutMs = 60000) {
+    if (!textId(format) || !Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 600000)
+      throw new Error("invalid netlist format or timeoutMs (1000..600000)");
+    return {format, timeoutMs};
+  }
+
+  // Bounded native netlist export. Timeout, empty, invalid and error stay distinct.
+  // A timed-out native export may keep running inside the editor.
+  async function boundedNetlist(format, timeoutMs) {
+    const net = api().pcb_Net, start = Date.now();
+    if (typeof net?.getNetlist !== "function") return {state:"error", elapsedMs:0, error:"pcb_Net.getNetlist unavailable"};
+    let timer;
+    const expired = new Promise(resolve => { timer = setTimeout(() => resolve({timeout:true}), timeoutMs); });
+    const native = (async () => net.getNetlist(format))().then(value => ({value}), err => ({error:errText(err)}));
+    const outcome = await Promise.race([native, expired]);
+    clearTimeout(timer);
+    const elapsedMs = Date.now() - start;
+    if (outcome.timeout) return {state:"timeout", elapsedMs, error:"no netlist within "+timeoutMs+" ms"};
+    if ("error" in outcome) return {state:"error", elapsedMs, error:outcome.error};
+    if (typeof outcome.value !== "string")
+      return {state:"invalid", elapsedMs, error:"netlist is "+(outcome.value === null ? "null" : typeof outcome.value)};
+    if (!outcome.value.trim()) return {state:"empty", elapsedMs};
+    return {state:"complete", elapsedMs, text:outcome.value};
+  }
+
+  async function pcbNetlist(p) {
+    const {format, timeoutMs} = netlistParams(p?.format, p?.timeoutMs);
+    const before = serialized(await context());
+    if (before.type !== 3 || !before.project || !before.session) throw new Error("Open a PCB document before reading its netlist");
+    const result = await boundedNetlist(format, timeoutMs);
+    if (!equal(before, serialized(await context()))) throw new Error("document changed during pcb_netlist");
+    return {context:before, format, ...result};
+  }
+
+  async function navigate(name, ...args) {
+    const path = "dmt_EditorControl."+name;
+    if (!POLICY.scopedNavigation.includes(path)) throw new Error("navigation outside scopedNavigation: "+path);
+    const ctrl = api().dmt_EditorControl;
+    if (typeof ctrl?.[name] !== "function") throw new Error("missing editor capability: "+path);
+    return ctrl[name](...args);
+  }
+
+  // Open one PCB of the current project, read it and return to the prior tab.
+  // Never saves, syncs or closes tabs. Save or sync prompts are inferred from readiness and focus.
+  async function pcbScopedRead(p) {
+    p = p || {};
+    const {project, pcb} = p, include = p.include ?? ["dump"], readyTimeoutMs = p.readyTimeoutMs ?? 30000;
+    if (![project,pcb].every(textId) || !Array.isArray(include) || !include.length ||
+        new Set(include).size !== include.length || include.some(x => !["dump","netlist"].includes(x)))
+      throw new Error("invalid scoped read request");
+    if (!Number.isInteger(readyTimeoutMs) || readyTimeoutMs < 1 || readyTimeoutMs > 60000)
+      throw new Error("invalid readyTimeoutMs (1..60000)");
+    const net = include.includes("netlist") ? netlistParams(p.netlistFormat, p.netlistTimeoutMs) : null;
+    const prior = serialized(await context());
+    if (prior.project !== project || !prior.session) throw new Error("active project does not match the requested project");
+    const listing = typeof api().dmt_Pcb?.getAllPcbsInfo === "function" ? ser(await api().dmt_Pcb.getAllPcbsInfo()) : null;
+    const owned = Array.isArray(listing) ? listing.filter(r => r?.uuid === pcb && r.parentProjectUuid === project) : [];
+    if (owned.length !== 1) throw new Error("PCB not in current project");
+    const result = {project, pcb, prior, opened:false, restored:null, stopped:null};
+    const drift = now => now.project !== project || now.session !== prior.session ? "project_changed" : "focus_changed";
+    let navigated = false, failure;
+    try {
+      let current = prior;
+      if (prior.pcb !== pcb || prior.type !== 3) {
+        navigated = true;
+        const tab = await navigate("openDocument", pcb);
+        if (!textId(tab)) result.stopped = "open_failed";
+        else {
+          result.opened = true;
+          if (await navigate("waitForDocumentReady", tab, readyTimeoutMs) !== true) result.stopped = "not_ready_or_prompt";
+          else {
+            const now = serialized(await context());
+            if (now.type !== 3 || now.pcb !== pcb || now.project !== project || now.session !== prior.session)
+              result.stopped = drift(now);
+            else current = now;
+          }
+        }
+      }
+      for (const part of result.stopped ? [] : include) {
+        if (part === "dump") result.dump = {...await dumpPcb(), context:current};
+        else result.netlist = {context:current, format:net.format, ...await boundedNetlist(net.format, net.timeoutMs)};
+        const now = serialized(await context());
+        if (!equal(now, current)) {
+          delete result[part];
+          result.stopped = drift(now);
+          break;
+        }
+      }
+    } catch (err) { failure = err; }
+    if (navigated) {
+      try {
+        if (!equal(serialized(await context()), prior)) {
+          if (!textId(prior.tab)) throw new Error("no prior tab");
+          await navigate("activateDocument", prior.tab);
+        }
+        result.restored = equal(serialized(await context()), prior);
+      } catch (err) {
+        result.restored = false;
+        result.restoreError = errText(err);
+      }
+    }
+    if (failure) throw new Error(errText(failure)+"; prior tab restored: "+result.restored);
+    return result;
+  }
+
+  // ---------- guarded sheet-edit executor ----------
+  // Python builds the plan. The extension accepts only this closed set of step ops.
+  const SHEET_EDITS = ["text-replace","nc-wire","wire-split","device-replace","footprint-bind"];
+  const STEP_FIELDS = {
+    "text.modify":["op","id","before","set"],
+    "pin.noConnect":["op","id","component","ref","number","before","set"],
+    "wire.create":["op","line","net","allowContacts"],
+    "wire.modify":["op","id","before","set"],
+    "wire.delete":["op","id","before"],
+    "component.modify":["op","id","before","set","acceptReassignedFootprint"]
+  };
+  const OPTIONAL_FIELDS = {"component.modify":["acceptReassignedFootprint"]};
+  const STEP_WRITES = {"text.modify":"sch_PrimitiveText.modify", "pin.noConnect":"sch_PrimitivePin.modify",
+    "wire.create":"sch_PrimitiveWire.create", "wire.modify":"sch_PrimitiveWire.modify",
+    "wire.delete":"sch_PrimitiveWire.delete", "component.modify":"sch_PrimitiveComponent.modify"};
+  const STEP_READS = {"text.modify":["sch_PrimitiveText.get"],
+    "pin.noConnect":["sch_PrimitiveComponent.getAllPinsByPrimitiveId"],
+    "wire.create":["sch_PrimitiveWire.get","sch_PrimitiveWire.getAll"], "wire.modify":["sch_PrimitiveWire.get"],
+    "wire.delete":["sch_PrimitiveWire.get"], "component.modify":["sch_PrimitiveComponent.get"]};
+  const COMPONENT_SET = {manufacturer:"Manufacturer", manufacturerId:"ManufacturerId", supplier:"Supplier",
+    supplierId:"SupplierId", name:"Name", footprint:"Footprint"};
+  const PRESERVED = ["Designator","UniqueId","X","Y","Rotation","Mirror","AddIntoBom","AddIntoPcb","Symbol",
+    "SubPartName","Component","PrimitiveLock","GroupId"];
+  const PLAN_KEYS = ["kind","format","edit","expected","request","baseline","steps","expect","review","recovery"];
+  const BASELINE_KEYS = ["components","wires","pins","pinRows","texts","coverage"];
+  const own = (o,k) => Object.prototype.hasOwnProperty.call(o,k);
+  const exactKeys = (o, keys, optional = []) => record(o) && Object.keys(o).every(k => keys.includes(k)) &&
+    keys.every(k => optional.includes(k) || own(o,k));
+  const point = p => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite);
+  const flatLine = l => Array.isArray(l) && l.length >= 4 && l.length % 2 === 0 && l.every(Number.isFinite);
+  const anyLine = l => flatLine(l) || (Array.isArray(l) && l.length > 0 && l.every(flatLine));
+  const samePoint = (a,b) => a[0] === b[0] && a[1] === b[1];
+  const pinKey = k => { try { const v = JSON.parse(k); return Array.isArray(v) && v.length === 2 && v.every(textId); } catch (e) { return false; } };
+
+  // Same normalisation as Python: number, x, y, width, height, rotation, sorted layerIds; sorted by (number, x, y).
+  function normPads(pads) {
+    if (!Array.isArray(pads) || !pads.length) throw new Error("missing footprint pads");
+    return pads.map(p => {
+      const number = p?.number ?? p?.padNumber;
+      const row = {number, x:p?.x, y:p?.y, width:p?.width, height:p?.height, rotation:p?.rotation,
+        layerIds:Array.isArray(p?.layerIds) ? p.layerIds.slice().sort((a,b) => a-b) : null};
+      if (typeof number !== "string" || ![row.x,row.y,row.width,row.height,row.rotation].every(Number.isFinite) ||
+          !row.layerIds || !row.layerIds.every(Number.isFinite)) throw new Error("incomplete footprint pad");
+      return row;
+    }).sort((a,b) => a.number < b.number ? -1 : a.number > b.number ? 1 : a.x - b.x || a.y - b.y);
+  }
+
+  function validateSheetEdit(plan) {
+    if (!exactKeys(plan, PLAN_KEYS) || plan.format !== 1 || !SHEET_EDITS.includes(plan.edit) ||
+        !record(plan.expected) || plan.expected.type !== 1 || !record(plan.request) || !record(plan.review) ||
+        !exactKeys(plan.baseline, BASELINE_KEYS) || !Array.isArray(plan.steps) || !plan.steps.length)
+      throw new Error("invalid sheet-edit plan structure");
+    const expect = plan.expect;
+    if (!exactKeys(expect, ["pins","groups","unchanged"], ["pins","groups"]) || expect.unchanged !== "all-other" ||
+        (expect.pins !== undefined && !record(expect.pins)) || (expect.groups !== undefined && !Array.isArray(expect.groups)))
+      throw new Error("invalid sheet-edit expectations");
+    for (const [key,rule] of Object.entries(expect.pins || {})) {
+      const forms = record(rule) ? Object.keys(rule) : [];
+      if (!pinKey(key) || forms.length !== 1 || !["sameAs","net","notSameAs"].includes(forms[0]) ||
+          typeof rule[forms[0]] !== "string" || (forms[0] !== "net" && !pinKey(rule[forms[0]])))
+        throw new Error("invalid pin expectation "+key);
+    }
+    const grouped = new Set();
+    for (const group of expect.groups || []) {
+      if (!Array.isArray(group) || !group.length || group.some(k => !pinKey(k) || grouped.has(k)))
+        throw new Error("invalid pin group");
+      group.forEach(k => grouped.add(k));
+    }
+    const targets = new Set();
+    plan.steps.forEach((step,i) => {
+      const fields = STEP_FIELDS[step?.op];
+      const refuse = why => new Error("refused step "+i+": "+why);
+      if (!fields) throw refuse("unknown op");
+      if (!exactKeys(step, fields, OPTIONAL_FIELDS[step.op] || [])) throw refuse("unexpected or missing field");
+      if (step.op !== "wire.create") {
+        if (!textId(step.id) || targets.has(step.id)) throw refuse("missing or repeated target");
+        targets.add(step.id);
+        if (!record(step.before) || step.before.PrimitiveId !== step.id) throw refuse("missing prior state");
+      }
+      const {set} = step;
+      if (step.op === "text.modify") {
+        if (!exactKeys(set,["content"]) || typeof set.content !== "string" || set.content.includes("\x00"))
+          throw refuse("invalid text content");
+      } else if (step.op === "pin.noConnect") {
+        if (!exactKeys(set,["noConnected"]) || set.noConnected !== false || ![step.component,step.ref,step.number].every(textId) ||
+            step.before.PinNumber !== step.number) throw refuse("invalid pin target");
+      } else if (step.op === "wire.create") {
+        if (!flatLine(step.line) || !(step.net === null || typeof step.net === "string") ||
+            !Array.isArray(step.allowContacts) || !step.allowContacts.every(point)) throw refuse("invalid wire");
+        segments(step.line);
+      } else if (step.op === "wire.modify") {
+        if (!exactKeys(set,["line"]) || !anyLine(set.line)) throw refuse("invalid wire geometry");
+        segments(set.line);
+      } else if (step.op === "component.modify") {
+        const keys = record(set) ? Object.keys(set) : [];
+        if (!keys.length || keys.some(k => !own(COMPONENT_SET,k)) ||
+            keys.some(k => k === "footprint" ? !exactKeys(set.footprint,["uuid","libraryUuid"]) ||
+              !textId(set.footprint.uuid) || !textId(set.footprint.libraryUuid) : typeof set[k] !== "string"))
+          throw refuse("invalid component fields");
+        const accept = step.acceptReassignedFootprint;
+        if (accept !== undefined) {
+          if (!exactKeys(accept,["libraryUuid","pads"]) || !set.footprint || accept.libraryUuid !== set.footprint.libraryUuid)
+            throw refuse("invalid reassigned footprint acceptance");
+          normPads(accept.pads);
+        }
+      }
+      const write = STEP_WRITES[step.op];
+      if (!POLICY.guarded.includes(write)) throw refuse("write path not guarded");
+      for (const path of [write, ...STEP_READS[step.op]]) {
+        const [ns,fn] = path.split(".");
+        if (typeof api()[ns]?.[fn] !== "function") throw refuse("missing editor capability "+path);
+      }
+    });
+  }
+
+  // Proposed wire contacts. A proposed vertex on an existing wire, or an existing vertex on a proposed
+  // segment, is allowed only at an allowContacts point that is a vertex of both. Interior crossings
+  // never connect and are only recorded. Net names never relax this check.
+  function checkContacts(line, wires, allowContacts) {
+    const proposed = segments(line).map(s => JSON.parse(s));
+    if (new Set(proposed.map(s => JSON.stringify(s))).size !== proposed.length) throw new Error("repeated wire segment");
+    const vertices = [];
+    for (let i = 0; i < line.length; i += 2) vertices.push([line[i],line[i+1]]);
+    const allowed = pt => allowContacts.some(a => samePoint(a,pt));
+    const on = ([x,y],[[a,b],[c,d]]) => x >= Math.min(a,c) && x <= Math.max(a,c) && y >= Math.min(b,d) && y <= Math.max(b,d);
+    const crossings = [], contacts = [];
+    for (const [id,wire] of Object.entries(wires)) {
+      const existing = segments(wire.Line, !wire.planned).map(s => JSON.parse(s));
+      const ends = existing.flat();
+      const isEnd = pt => ends.some(e => samePoint(e,pt));
+      for (const seg of existing) {
+        for (const pt of vertices) {
+          if (!on(pt,seg)) continue;
+          if (!allowed(pt) || !isEnd(pt)) throw new Error("unintended contact at "+pt.join(",")+" with wire "+id);
+          if (!contacts.some(c => samePoint(c,pt))) contacts.push(pt);
+        }
+        for (const pt of seg) for (const part of proposed) {
+          if (!on(pt,part)) continue;
+          if (!allowed(pt) || !vertices.some(v => samePoint(v,pt)))
+            throw new Error("unintended contact at "+pt.join(",")+" with wire "+id);
+        }
+        for (const part of proposed) {
+          const [h,v] = seg[0][1] === seg[1][1] ? [seg,part] : [part,seg];
+          if (h[0][1] !== h[1][1] || v[0][0] !== v[1][0] || samePoint(h[0],h[1]) || samePoint(v[0],v[1])) continue;
+          const x = v[0][0], y = h[0][1];
+          if (on([x,y],h) && on([x,y],v) && !contacts.some(c => samePoint(c,[x,y])) && !crossings.some(c => samePoint(c,[x,y])))
+            crossings.push([x,y]);
+        }
+      }
+    }
+    return {crossings, contacts};
+  }
+
+  function projectedWires(wires, steps, upto) {
+    const out = {...wires};
+    steps.slice(0,upto).forEach((step,i) => {
+      if (step.op === "wire.modify") out[step.id] = {...out[step.id], Line:step.set.line, planned:true};
+      if (step.op === "wire.delete") delete out[step.id];
+      if (step.op === "wire.create") out["@planned"+i] = {Net:step.net ?? "", Line:step.line, planned:true};
+    });
+    return out;
+  }
+
+  function stepTarget(state, step) {
+    if (step.op === "text.modify") return state.texts[step.id];
+    if (step.op === "pin.noConnect") {
+      const rows = state.pinRows[step.component];
+      if (state.components[step.component]?.Designator !== step.ref || !Array.isArray(rows)) return undefined;
+      const matches = rows.filter(r => r?.PrimitiveId === step.id);
+      return matches.length === 1 ? matches[0] : undefined;
+    }
+    if (step.op === "component.modify") return state.components[step.id];
+    return state.wires[step.id];
+  }
+
+  const setOf = list => [...new Set(list)].sort();
+
+  async function runSheetStep(step, row, expected, deadline) {
+    const e = api();
+    if (step.op === "text.modify") {
+      row.status = "uncertain";
+      await e.sch_PrimitiveText.modify(step.id, {content:step.set.content});
+      await check(expected, deadline, 1);
+      if (!equal(ser(await e.sch_PrimitiveText.get(step.id)), {...step.before, Content:step.set.content}))
+        throw new Error("text readback mismatch");
+    } else if (step.op === "pin.noConnect") {
+      row.status = "uncertain";
+      await e.sch_PrimitivePin.modify(step.id, {noConnected:false});
+      await check(expected, deadline, 1);
+      const rows = ser(await e.sch_PrimitiveComponent.getAllPinsByPrimitiveId(step.component));
+      const pin = Array.isArray(rows) ? rows.filter(r => r?.PrimitiveId === step.id) : [];
+      if (pin.length !== 1 || !equal(pin[0], {...step.before, NoConnected:false})) throw new Error("pin readback mismatch");
+    } else if (step.op === "wire.create") {
+      row.crossings = checkContacts(step.line, indexed(ser(await e.sch_PrimitiveWire.getAll())), step.allowContacts).crossings;
+      await check(expected, deadline, 1);
+      row.status = "uncertain";
+      const id = row.primitiveId = plain(await e.sch_PrimitiveWire.create(step.line, step.net ?? undefined))?.PrimitiveId;
+      if (!textId(id)) throw new Error("wire creation returned no ID");
+      await check(expected, deadline, 1);
+      const wire = ser(await e.sch_PrimitiveWire.get(id));
+      if (!record(wire) || wire.PrimitiveId !== id) throw new Error("created wire readback failed");
+      const present = new Set(segments(wire.Line, true));
+      if (!segments(step.line).every(s => present.has(s))) throw new Error("created wire geometry mismatch");
+    } else if (step.op === "wire.modify") {
+      row.status = "uncertain";
+      await e.sch_PrimitiveWire.modify(step.id, {line:step.set.line});
+      await check(expected, deadline, 1);
+      const wire = ser(await e.sch_PrimitiveWire.get(step.id));
+      if (!record(wire) || !equal(setOf(segments(wire.Line, true)), setOf(segments(step.set.line))))
+        throw new Error("wire geometry readback mismatch");
+      if (!equal(omit(wire,"Line"), omit(step.before,"Line"))) throw new Error("wire fields changed");
+    } else if (step.op === "wire.delete") {
+      row.status = "uncertain";
+      await e.sch_PrimitiveWire.delete(step.id);
+      await check(expected, deadline, 1);
+      const left = ser(await e.sch_PrimitiveWire.get(step.id));
+      if (left !== undefined && left !== null && !(Array.isArray(left) && !left.length)) throw new Error("wire still present");
+    } else {
+      row.status = "uncertain";
+      await e.sch_PrimitiveComponent.modify(step.id, step.set);
+      await check(expected, deadline, 1);
+      const c = ser(await e.sch_PrimitiveComponent.get(step.id));
+      if (!record(c) || c.PrimitiveId !== step.id) throw new Error("component readback failed");
+      for (const [key,value] of Object.entries(step.set)) {
+        if (key !== "footprint") {
+          if (c[COMPONENT_SET[key]] !== value) throw new Error("field readback mismatch: "+COMPONENT_SET[key]);
+          continue;
+        }
+        const fp = c.Footprint;
+        if (fp?.uuid === value.uuid && fp?.libraryUuid === value.libraryUuid) continue;
+        // EasyEDA may reassign a project footprint ID on binding. Accept only identical pads in the same library.
+        const accept = step.acceptReassignedFootprint;
+        if (!accept || !textId(fp?.uuid) || fp.libraryUuid !== accept.libraryUuid) throw new Error("footprint readback mismatch");
+        const geometry = ser(await e.lib_Footprint.getGeometry(fp.uuid, fp.libraryUuid));
+        if (!equal(normPads(geometry?.pads), normPads(accept.pads))) throw new Error("reassigned footprint pads differ");
+        row.reassigned = {from:value.uuid, to:fp.uuid};
+      }
+      for (const field of PRESERVED)
+        if (own(step.before,field) && !equal(c[field], step.before[field])) throw new Error("preserved field changed: "+field);
+      const missing = PRESERVED.filter(f => !own(step.before,f));
+      if (missing.length) row.unverified = missing;
+    }
+  }
+
+  // Compare the whole sheet after the edit with the reviewed baseline plus the completed steps.
+  function verifyEdit(plan, after, rows) {
+    const {baseline:before, steps, expect} = plan, issues = [], incomplete = [];
+    const texts = {...before.texts}, pinRows = {...before.pinRows}, components = {...before.components};
+    const unknown = new Set(), created = new Set(), modified = new Set(), deleted = new Set();
+    const expectedSegments = [];
+    let wiresUnknown = false;
+    steps.forEach((s,i) => {
+      const row = rows[i];
+      if (row.status !== "completed") {
+        if (row.status === "uncertain") {
+          incomplete.push("step "+i+" ("+s.op+") uncertain");
+          if (s.op === "wire.create") wiresUnknown = true;
+          else unknown.add(s.op === "pin.noConnect" ? s.component : s.id);
+        }
+        return;
+      }
+      if (row.unverified) incomplete.push("step "+i+" preserved fields not in plan: "+row.unverified.join(","));
+      if (s.op === "text.modify") texts[s.id] = {...texts[s.id], Content:s.set.content};
+      else if (s.op === "pin.noConnect")
+        pinRows[s.component] = pinRows[s.component].map(r => r.PrimitiveId === s.id ? {...r, NoConnected:false} : r);
+      else if (s.op === "component.modify") {
+        const c = components[s.id] = {...components[s.id]};
+        for (const [key,value] of Object.entries(s.set)) {
+          if (key === "footprint") c.Footprint = {...c.Footprint, uuid:row.reassigned?.to ?? value.uuid, libraryUuid:value.libraryUuid};
+          else c[COMPONENT_SET[key]] = value;
+        }
+      } else if (s.op === "wire.create") {
+        created.add(row.primitiveId);
+        expectedSegments.push(...segments(s.line));
+      } else if (s.op === "wire.modify") {
+        modified.add(s.id);
+        expectedSegments.push(...segments(s.set.line));
+      } else if (s.op === "wire.delete") deleted.add(s.id);
+    });
+    if (rows.some(r => r.status === "unattempted")) incomplete.push("not all steps attempted");
+    const compare = (name, want, got) => {
+      for (const id of new Set([...Object.keys(want), ...Object.keys(got)])) {
+        if (unknown.has(id)) continue;
+        let a = want[id], b = got[id];
+        if (name === "component" && a && b) {
+          // Footprint names follow their IDs; compare the binding by ID and library only.
+          const fa = a.Footprint, fb = b.Footprint;
+          if ((fa || fb) && (fa?.uuid !== fb?.uuid || fa?.libraryUuid !== fb?.libraryUuid)) {
+            issues.push("unexpected component change "+id);
+            continue;
+          }
+          a = omit(a,"Footprint");
+          b = omit(b,"Footprint");
+        }
+        if (!equal(a,b)) issues.push("unexpected "+name+" change "+id);
+      }
+    };
+    compare("text", texts, after.texts);
+    compare("pin row", pinRows, after.pinRows);
+    compare("component", components, after.components);
+    if (!wiresUnknown) {
+      for (const [id,w] of Object.entries(before.wires)) {
+        if (unknown.has(id) || modified.has(id) || deleted.has(id)) continue;
+        expectedSegments.push(...segments(w.Line, true));
+        // A created wire may merge into an existing group; its geometry is checked as a whole below.
+        if (!created.has(id) && !equal(w, after.wires[id])) issues.push("unexpected wire change "+id);
+      }
+      for (const id of deleted) if (after.wires[id]) issues.push("deleted wire still present "+id);
+      for (const id of Object.keys(after.wires))
+        if (!before.wires[id] && !created.has(id)) issues.push("unexpected new wire "+id);
+      const actual = Object.values(after.wires).flatMap(w => segments(w.Line, true));
+      if (![...unknown].some(id => before.wires[id]) && !equal(actual.sort(), expectedSegments.sort()))
+        issues.push("wire segment set differs from plan");
+    }
+    if (steps.some(s => s.op === "pin.noConnect") && (after.coverage?.nc !== "complete" || after.coverage?.pinRows !== "complete"))
+      incomplete.push("No Connect state unknown after edit");
+    if (steps.some(s => s.op === "text.modify") && after.coverage?.texts !== "complete") incomplete.push("text coverage unavailable");
+    if (rows.every(r => r.status === "completed")) {
+      const P = after.pins, B = before.pins, linked = (a,b) => typeof a === "string" && a !== "" && a === b;
+      const mentioned = new Set();
+      for (const [key,rule] of Object.entries(expect.pins || {})) {
+        mentioned.add(key);
+        if (!(key in P)) { issues.push("pin missing "+key); continue; }
+        if (rule.sameAs !== undefined && !linked(P[key], P[rule.sameAs])) issues.push("pin "+key+" not connected to "+rule.sameAs);
+        if (rule.net !== undefined && P[key] !== rule.net) issues.push("pin "+key+" not on net "+rule.net);
+        if (rule.notSameAs !== undefined && linked(P[key], P[rule.notSameAs])) issues.push("pin "+key+" joined to "+rule.notSameAs);
+      }
+      const groupNets = [];
+      for (const group of expect.groups || []) {
+        group.forEach(k => mentioned.add(k));
+        const nets = new Set(group.map(k => P[k]));
+        const [net] = nets;
+        if (nets.size !== 1 || typeof net !== "string" || !net) issues.push("group not joined: "+group.join(" "));
+        else if (groupNets.includes(net)) issues.push("groups merged on "+net);
+        else groupNets.push(net);
+      }
+      const others = keys => keys.filter(k => !mentioned.has(k)).sort();
+      const left = others(Object.keys(B)), right = others(Object.keys(P));
+      if (!equal(left, right)) issues.push("pin set changed outside the plan");
+      else {
+        // Other pins keep their partition; automatic $nNm names may renumber, named nets may not change.
+        const partition = map => {
+          const by = Object.create(null);
+          for (const k of left) if (map[k]) (by[map[k]] = by[map[k]] || []).push(k);
+          return Object.values(by).map(g => JSON.stringify(g)).sort();
+        };
+        if (!equal(partition(B), partition(P)) || left.some(k => !B[k] !== !P[k] ||
+            (B[k] && !/^\$[0-9]+N/.test(B[k]) && P[k] !== B[k])))
+          issues.push("connectivity changed outside the plan");
+      }
+    } else incomplete.push("pin expectations not evaluated");
+    const state = issues.length ? "failed" : incomplete.length ? "incomplete" : "verified";
+    return {state, issues, incomplete};
+  }
+
+  async function applySheetEdit(plan, deadline) {
+    validateSheetEdit(plan);
+    const {recovery, ...reviewed} = plan, {expected, baseline, steps} = reviewed;
+    await check(expected, deadline, 1);
+    const live = await editState(expected, deadline);
+    if (!equal(live, baseline)) throw new Error("stale sheet-edit plan");
+    for (const step of steps)
+      if (step.op !== "wire.create" && !equal(stepTarget(live, step), step.before)) throw new Error("stale target "+step.id);
+    steps.forEach((step,i) => {
+      if (step.op === "wire.create") checkContacts(step.line, projectedWires(live.wires, steps, i), step.allowContacts);
+    });
+    await confirmPlan(JSON.stringify({project:expected.project, page:expected.pcb, tab:expected.tab, edit:reviewed.edit,
+      review:reviewed.review, steps:steps.map(s => ({op:s.op, id:s.id ?? null, set:s.set, line:s.line, net:s.net})),
+      recovery}, null, 1), deadline);
+    if (!equal(await editState(expected, deadline), baseline)) throw new Error("sheet changed during approval");
+    // No retry, save, PCB sync or rollback. The first failure stops the remaining steps.
+    const rows = steps.map((s,index) => ({index, op:s.op, id:s.id ?? null, status:"unattempted"}));
+    for (let i = 0; i < steps.length; i++) {
+      try {
+        await check(expected, deadline, 1);
+        await runSheetStep(steps[i], rows[i], expected, deadline);
+        rows[i].status = "completed";
+      } catch (err) {
+        rows[i].error = errText(err);
+        break;
+      }
+    }
+    let verification;
+    try { verification = verifyEdit(reviewed, await editState(expected, deadline), rows); }
+    catch (err) { verification = {state:"incomplete", issues:[], incomplete:["readback failed: "+errText(err)]}; }
+    return {rows, verification};
+  }
+
   // invoke: {get: "ns.get", id, method, args} -> call an instance method on a primitive fetched by id.
   async function invoke(p) {
     const obj = one(await resolve(p.get)([p.id]));
@@ -993,8 +1595,14 @@ var edaEsbuildExportName = (() => {
         "sch_Drc.check","sch_Primitive.getPrimitivesBBox","sch_PrimitiveComponent.getAllPinsByPrimitiveId",
         "sch_PrimitiveComponent.createNetFlag","sch_PrimitiveComponent.createNetPort",
         "lib_Device.search","lib_Device.getByLcscIds","lib_Device.get","lib_Symbol.getGeometry",
-        "lib_Footprint.getGeometry","sys_FileManager.getProjectFile","sys_FileManager.importProjectByProjectFile"
+        "lib_Footprint.getGeometry","sys_FileManager.getProjectFile","sys_FileManager.importProjectByProjectFile",
+        "dmt_Pcb.getAllPcbsInfo","dmt_Board.getAllBoardsInfo","dmt_Project.getCurrentProjectInfo",
+        "dmt_EditorControl.getSplitScreenTree","sch_PrimitiveText.get","sch_PrimitiveText.getAll",
+        "lib_Footprint.get","lib_Footprint.getDocumentSource","lib_LibrariesList.getProjectLibraryUuid",
+        "lib_LibrariesList.getSystemLibraryUuid","lib_LibrariesList.getPersonalLibraryUuid","pcb_Net.getNetlist"
       ].map(path=>{const [ns,fn]=path.split(".");return [path,typeof e[ns]?.[fn]==="function"];})),
+      sheetEdits: Object.fromEntries(Object.entries(STEP_WRITES).map(([op,path])=>{
+        const [ns,fn]=path.split(".");return [op,typeof e[ns]?.[fn]==="function"];})),
       schematicEdits: ["sch_PrimitiveComponent","sch_PrimitiveWire"].every(ns =>
         ["create","get","getAll","modify"].every(fn => typeof e[ns]?.[fn] === "function")),
       schematicNetlist: typeof e.sch_ManufactureData?.getNetlistFile === "function" ||
@@ -1014,6 +1622,14 @@ var edaEsbuildExportName = (() => {
       try { return await captureProject(Date.now()+300000); } finally { st.busy = false; }
     }
     if (msg.op === "schematic_plan") return schematicPlan(msg.params);
+    if (msg.op === "sheet_state") return sheetStateOp();
+    if (msg.op === "board_inventory") return boardInventory();
+    if (msg.op === "pcb_netlist") return pcbNetlist(msg.params);
+    if (msg.op === "pcb_scoped_read") {
+      if (st.busy) throw new Error("editor busy");
+      st.busy = true;
+      try { return await pcbScopedRead(msg.params); } finally { st.busy = false; }
+    }
     if (msg.op === "dump_pcb") {
       const before = await context();
       const raw = await dumpPcb();
