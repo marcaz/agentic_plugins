@@ -1,6 +1,6 @@
 ---
 name: easyeda-bridge
-description: Read and edit a live EasyEDA Pro PCB (tracks, vias, arcs, pours, nets) through the eda-bridge extension, local server and CLI, and look up EasyEDA Pro extension API calls in the local reference. Use whenever a task needs data from or changes to a board open in EasyEDA Pro, stale copper nets after "Update PCB", repouring copper, or an EasyEDA Pro extension API question.
+description: Read live EasyEDA Pro schematic netlists and pin connectivity. Read and edit a live EasyEDA Pro PCB (tracks, vias, arcs, pours, nets) through the eda-bridge extension, local server and CLI, and look up EasyEDA Pro extension API calls in the local reference. Use whenever a task needs data from or changes to a board open in EasyEDA Pro, stale copper nets after "Update PCB", repouring copper, or an EasyEDA Pro extension API question.
 ---
 
 # EasyEDA Pro bridge
@@ -13,8 +13,9 @@ Work from the plugin directory containing eda_client.py in Codex, Claude or a so
 
 ## Check the live target
 1. Run `python server.py` from the plugin root. Import the extension only with authorization. Re-enable External interaction after import and use FC Bridge → Connect.
-2. Run `python eda_client.py doctor --pcb PCB_UUID`. Check the live project, PCB, session and version. Status reports the handshake. Independent MCP status cannot confirm this connection.
-3. Use UTF-8 for project JSON. In Python pass nested calls as lists, for example `rpc("call", path="pcb_Primitive.findPrimitives", args=[{"net": "GND"}])`.
+2. For a schematic, use `python eda_client.py doctor` and check for `schematic_ready`. Run `python eda_client.py schematic-netlist --format EasyEDA` or call `rpc("call", path="sch_Netlist.getNetlist", args=["EasyEDA"])`. For a single part, run `python eda_client.py schematic-pins U1`. Check exact designator and pin numbers. An empty net-name query alone cannot establish missing connections. A backup may be stale. Missing or blocked live data cannot establish unwired pins. Use version 0.2.1 or later for client, server and extension. Schematic writes are blocked.
+3. For a PCB, run `python eda_client.py doctor --pcb PCB_UUID`. Check the live project, PCB, session and version. Status reports the handshake. Independent MCP status cannot confirm this connection.
+4. Use UTF-8 for project JSON. In Python pass nested calls as lists, for example `rpc("call", path="pcb_Primitive.findPrimitives", args=[{"net": "GND"}])`.
 
 ## Inspect and verify
 - Use `dump --out board.json` and check coverage. Unknown, partial or failed collections cannot establish zero. Keep independent read-only checks available.

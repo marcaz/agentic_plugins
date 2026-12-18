@@ -3,7 +3,7 @@
 // Connects to the local server tools/eda_bridge/server.py at ws://127.0.0.1:8776 and runs
 // generic RPC calls against the `eda` API. Reconnects by itself whenever the link is down.
 var edaEsbuildExportName = (() => {
-  const VERSION = "0.2.0";
+  const VERSION = "0.2.1";
   // Server reads this JSON catalog too. Only apply_plan can execute writes.
   const POLICY = {
     "read": ["ping", "info", "dump_pcb", "list_api", "call", "invoke"],
@@ -11,7 +11,9 @@ var edaEsbuildExportName = (() => {
     "selection": ["select", "clearSelected", "selectNet", "setSelectedPrimitives"],
     "lifecycle": ["save", "saveDocument", "openDocument", "closeDocument"],
     "rules": ["saveRuleConfiguration", "overwriteCurrentRuleConfiguration", "overwriteNetRules"],
-    "paths": ["pcb_Drc.check", "pcb_Drc.getCurrentRuleConfiguration", "pcb_Net.getNetlist",
+    "paths": ["sch_Netlist.getNetlist", "sch_ManufactureData.getNetlistFile",
+      "sch_Net.getAllNets", "sch_Net.getAllNetsName", "sch_Net.getNet", "sch_Net.getCurrentProjectAllNets",
+      "pcb_Drc.check", "pcb_Drc.getCurrentRuleConfiguration", "pcb_Net.getNetlist",
       "pcb_Net.getAllNetsName", "pcb_Net.getAllNets", "pcb_Net.getAllPrimitivesByNet",
       "pcb_SelectControl.getSelectedPrimitives", "pcb_SelectControl.getAllSelectedPrimitives",
       "pcb_SelectControl.getAllSelectedPrimitives_PrimitiveId", "pcb_Primitive.findPrimitives",
@@ -67,11 +69,38 @@ var edaEsbuildExportName = (() => {
   }
 
   // ---------- operations ----------
+  // Only the two native netlist APIs can return export text. Never expose a general file reader.
+  async function schematicRead(path, args) {
+    const before = await context();
+    if (before.type !== 1 || !before.pcb || !before.project || !before.session)
+      throw new Error("Open a schematic page before querying schematic connectivity");
+    const [ns, fn] = path.split(".");
+    const e = api();
+    const file = path === "sch_ManufactureData.getNetlistFile";
+    const text = path === "sch_Netlist.getNetlist";
+    let result;
+    if (file || (text && typeof e.sch_Netlist?.getNetlist !== "function")) {
+      const exporter = e.sch_ManufactureData;
+      if (typeof exporter?.getNetlistFile !== "function") throw new Error("schematic export unavailable");
+      const data = await exporter.getNetlistFile(...(file ? args : [undefined,args[0]]));
+      if (typeof data?.text !== "function") throw new Error("unreadable schematic export");
+      result = await data.text();
+    } else {
+      if (typeof e[ns]?.[fn] !== "function") throw new Error("no such API: " + path);
+      result = plain(await e[ns][fn](...args));
+    }
+    if (!equal(before, await context())) throw new Error("schematic or session changed during read");
+    if ((file || text) && (typeof result !== "string" || !result.trim()))
+      throw new Error("empty schematic netlist");
+    return result;
+  }
+
   function resolve(path) {
     if (typeof path !== "string" || (!POLICY.paths.includes(path) && !new RegExp(POLICY.getter).test(path)))
       throw new Error("unsupported or unsafe call");
     const [ns, fn] = path.split(".");
     if (!ns || !fn || !ALLOWED.some((r) => r.test(ns))) throw new Error("path not allowed: " + path);
+    if (ns.startsWith("sch_")) return args => schematicRead(path, args || []);
     const obj = api()[ns];
     if (!obj || typeof obj[fn] !== "function") throw new Error("no such API: " + path);
     return (args) => obj[fn].apply(obj, args || []);
@@ -305,6 +334,8 @@ var edaEsbuildExportName = (() => {
     const e = api();
     return {
       extension: VERSION, protocol: 2, context: await context(),
+      schematicNetlist: typeof e.sch_ManufactureData?.getNetlistFile === "function" ||
+        typeof e.sch_Netlist?.getNetlist === "function",
       editor: await safe(() => e.sys_Environment.getEditorCurrentVersion()),
       doc: plain(await safe(() => e.dmt_SelectControl.getCurrentDocumentInfo())),
     };

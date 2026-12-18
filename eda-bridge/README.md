@@ -1,6 +1,6 @@
 # EasyEDA Pro bridge
 
-The Python client and local server use only the standard library. The plugin and extension are both version 0.2.0. Their wire protocol is version 2. A separate EasyEDA MCP connection does not indicate FC Bridge availability.
+The Python client and local server use only the standard library. The plugin and extension are both version 0.2.1. Their wire protocol is version 2. A separate EasyEDA MCP connection does not indicate FC Bridge availability.
 
 ## Connect from Codex, Claude or a terminal
 
@@ -11,7 +11,17 @@ Run the commands below from the eda-bridge source directory. In Codex, open the 
 3. Open a disposable PCB and wait for it to load. Run `python eda_client.py doctor --pcb PCB_UUID`. Check the live document, editor and extension versions. The optional PCB UUID checks the expected board. `status` only shows the last handshake and connection state.
 4. Keep credentials, backups and JSON reports outside the source tree. Use UTF-8 for JSON files and Python lists for nested calls on Windows.
 
-The server accepts local JSON clients. It rejects HTTP requests with an Origin header. WebSocket connections without an Origin are allowed. If the editor sends one, set FC_BRIDGE_WS_ORIGIN on the server to the exact trusted editor origin. There is no wildcard. Local processes can read board data. Only run this service on a trusted machine.
+The server accepts local JSON clients. It rejects HTTP requests with an Origin header. WebSocket connections without an Origin are allowed. On Windows the default policy also accepts https://pro.easyeda.com when the loopback connection belongs to the EasyEDA Pro executable under Program Files. A browser with that origin alone does not qualify. If the editor sends one, set FC_BRIDGE_WS_ORIGIN on the server to the exact trusted editor origin. There is no wildcard. Local processes can read board data. Only run this service on a trusted machine.
+
+## Read an open schematic
+
+Run `python eda_client.py doctor` with the schematic page active. Look for `schematic_ready`. The client, server and extension must all be updated to 0.2.1 or later. Restart the server after updating because it loads the catalog once at startup.
+
+For a single part, run `python eda_client.py schematic-pins U1`. It checks the exported project ID and requires one exact designator. An empty native net-name list can occur even when the export contains wired pins.
+
+Use `python eda_client.py schematic-netlist --format EasyEDA --out live.json` for a new UTF-8 file. Omit `--out` for JSON containing the page context and netlist text. The export can include multiple sheets. Match the exact component designator and pin numbers in the live data before drawing conclusions about wiring.
+
+Raw reads include `sch_Netlist.getNetlist`, `sch_ManufactureData.getNetlistFile` (returned as text), and `sch_Net.getNet`, `getAllNets`, `getAllNetsName` and `getCurrentProjectAllNets` when available. The bridge discards reads if the project, tab, page or session changes. Schematic edits remain blocked.
 
 ## Diagnose a PCB
 

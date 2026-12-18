@@ -93,6 +93,25 @@ class Diagnostics(unittest.TestCase):
         b["raw"]["pours"][0]["Layer"] = 2
         self.assertEqual(d.compare(a,b,plan)["scope"]["unexpected"], [("pours","p")])
 
+    def test_schematic_pins(self):
+        import json
+        doc = dict(documentType=1, uuid="sheet", parentProjectUuid="project")
+        info = dict(doc=doc, schematicNetlist=True, context=dict(CTX, pcb="sheet", type=1))
+        component = dict(props={"Designator":"U1"}, pinInfoMap={"1":dict(number="1",name="A",net="CLK")})
+        data = dict(projectId="project", components={"a":component})
+        def read(after=info):
+            return w.schematic_pins(Mock(side_effect=[info,json.dumps(data),after]), "U1")
+        self.assertEqual(read()["pins"][0]["net"], "CLK")
+        with self.assertRaises(ValueError):
+            read(dict(info, context=dict(info["context"], session="new")))
+        data["components"]["b"] = component
+        with self.assertRaises(ValueError):
+            read()
+        data["components"].pop("b")
+        data["projectId"] = "other"
+        with self.assertRaises(ValueError):
+            read()
+
     def test_doctor(self):
         http = Mock(return_value={"connected": True})
         self.assertEqual(w.doctor(http, Mock(return_value=INFO), "other")["state"], "wrong_pcb")

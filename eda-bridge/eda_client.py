@@ -153,7 +153,11 @@ def cmd_workflow(a):
         result = workflow.execute(a, _http, rpc)
         if getattr(a, "out", None):
             with open(a.out, "x", encoding="utf-8") as f:
-                json.dump(result, f, ensure_ascii=False, indent=2)
+                if a.cmd == "schematic-netlist":
+                    f.write(result.pop("netlist"))
+                    result["file"] = a.out
+                else:
+                    json.dump(result, f, ensure_ascii=False, indent=2)
         print(json.dumps(result, ensure_ascii=False, indent=2))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, SystemExit, zipfile.BadZipFile) as exc:
         print(json.dumps({"outcome": "incomplete", "error": str(exc),
@@ -161,7 +165,7 @@ def cmd_workflow(a):
         raise SystemExit(2)
     if result.get("target_status") == "unresolved":
         raise SystemExit(2)
-    if result.get("outcome") == "incomplete" or result.get("state", "ready") != "ready":
+    if result.get("outcome") == "incomplete" or result.get("state", "ready") not in ("ready", "schematic_ready"):
         raise SystemExit(2)
     if result.get("outcome") in ("violations", "review"):
         raise SystemExit(1)
@@ -235,6 +239,13 @@ def build_parser(description=__doc__, dump_dir=None):
     p.add_argument("--ids", nargs="+")
     p.add_argument("--selected", action="store_true")
     p.add_argument("--out")
+    p.set_defaults(fn=cmd_workflow)
+    p = sub.add_parser("schematic-pins", help="read pin nets for one exact schematic designator")
+    p.add_argument("designator")
+    p.set_defaults(fn=cmd_workflow)
+    p = sub.add_parser("schematic-netlist", help="read the active schematic netlist")
+    p.add_argument("--format", choices=["EasyEDA", "JLCEDA", "Protel2", "PADS", "Allegro", "DISA", "DSNET"])
+    p.add_argument("--out", help="write the native netlist text to a new UTF-8 file")
     p.set_defaults(fn=cmd_workflow)
     for name in ("doctor", "drc", "inspect-drc", "repair-plan", "snapshot", "verify", "apply"):
         p = sub.add_parser(name)

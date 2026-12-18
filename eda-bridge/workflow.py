@@ -23,6 +23,52 @@ def context(info):
     return ctx
 
 
+def schematic_context(info):
+    doc, ctx = info.get("doc") or {}, info.get("context") or {}
+    # Protocol 2 calls the document UUID field "pcb" even for schematic tabs.
+    if (doc.get("documentType") != 1 or ctx.get("type") != 1 or not doc.get("uuid")
+            or ctx.get("pcb") != doc["uuid"] or not ctx.get("project") or not ctx.get("session")
+            or doc.get("parentProjectUuid", ctx["project"]) != ctx["project"]
+            or doc.get("tabId") != ctx.get("tab")):
+        raise ValueError("no consistent active schematic page")
+    return dict(project=ctx["project"], page=doc["uuid"], tab=ctx.get("tab"), session=ctx["session"])
+
+
+def schematic_netlist(rpc, fmt=None):
+    info = rpc("info")
+    before = schematic_context(info)
+    if not info.get("schematicNetlist"):
+        raise ValueError("schematic export needs FC Bridge 0.2.1 or later and a supported editor")
+    result = rpc("call", path="sch_Netlist.getNetlist", args=[fmt] if fmt else [], timeout=180)
+    if before != schematic_context(rpc("info")):
+        raise ValueError("schematic or session changed during export")
+    if not isinstance(result, str) or not result.strip():
+        raise ValueError("missing schematic netlist")
+    return {"context": before, "netlist": result}
+
+
+def schematic_pins(rpc, designator):
+    export = schematic_netlist(rpc, "EasyEDA")
+    data = json.loads(export["netlist"])
+    if data.get("projectId") != export["context"]["project"]:
+        raise ValueError("netlist project does not match the active schematic")
+    components = data.get("components")
+    if not isinstance(components, dict):
+        raise ValueError("missing schematic components")
+    matches = [item for item in components.values() if item.get("props", {}).get("Designator") == designator]
+    if len(matches) != 1:
+        raise ValueError(f"expected exactly one component named {designator}, found {len(matches)}")
+    pins = matches[0].get("pinInfoMap")
+    if not isinstance(pins, dict) or not pins:
+        raise ValueError("missing pin data")
+    rows = []
+    for pin in pins.values():
+        if not pin.get("number") or not isinstance(pin.get("net"), str):
+            raise ValueError("incomplete pin data")
+        rows.append({"number": pin["number"], "name": pin.get("name"), "net": pin["net"]})
+    return {"context": export["context"], "designator": designator, "pins": rows}
+
+
 def doctor(http, rpc, pcb=None):
     report = {}
     try:
@@ -40,6 +86,12 @@ def doctor(http, rpc, pcb=None):
             raise OSError()
     except (OSError, SystemExit, ValueError):
         return dict(report, state="editor_unresponsive")
+    if not pcb and (live.get("doc") or {}).get("documentType") == 1:
+        try:
+            report["schematic"] = schematic_context(live)
+        except ValueError:
+            return dict(report, state="inconsistent_schematic")
+        return dict(report, state="schematic_ready" if live.get("schematicNetlist") else "unsupported_capability")
     try:
         ctx = context(live)
     except ValueError:
@@ -223,6 +275,10 @@ def read(path):
 def execute(args, http, rpc):
     if args.cmd == "doctor":
         return doctor(http, rpc, args.pcb)
+    if args.cmd == "schematic-pins":
+        return schematic_pins(rpc, args.designator)
+    if args.cmd == "schematic-netlist":
+        return schematic_netlist(rpc, args.format)
     reader = Reader(rpc)
     if args.cmd == "drc":
         return reader.strict()

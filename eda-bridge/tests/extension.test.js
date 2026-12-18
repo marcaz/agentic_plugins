@@ -84,3 +84,23 @@ test("missing sections, denied raw writes, nested calls and instance operations"
   assert.equal(state.writes,0);
 });
 
+
+test("schematic reads return native text and reject wrong or changed tabs", async()=>{
+  const {eda,call,state}=await editor();
+  const read=(path,args=[])=>call({op:"call",path,args});
+  eda.sch_Netlist={getNetlist:format=>format+" data",setNetlist:()=>state.writes++};
+  eda.sch_ManufactureData={getNetlistFile:(name,format)=>({text:async()=>format+" file"})};
+  eda.sch_Net={getAllNetsName:()=>["CLK"]};
+  assert.equal((await read("sch_Netlist.getNetlist")).ok,false);
+  eda.dmt_SelectControl.getCurrentDocumentInfo=()=>({documentType:1,uuid:state.pcb});
+  assert.equal((await read("sch_Netlist.getNetlist",["EasyEDA"])).result,"EasyEDA data");
+  assert.deepEqual((await read("sch_Net.getAllNetsName")).result,["CLK"]);
+  assert.equal((await read("sch_ManufactureData.getNetlistFile",["a","PADS"])).result,"PADS file");
+  assert.equal((await read("sch_Netlist.setNetlist")).ok,false);
+  assert.equal((await read("sch_Net.getAllNetsName",[{$call:"sch_Netlist.setNetlist"}])).ok,false);
+  assert.equal(state.writes,0);
+  delete eda.sch_Netlist.getNetlist;
+  assert.equal((await read("sch_Netlist.getNetlist",["Protel2"])).result,"Protel2 file");
+  eda.sch_ManufactureData.getNetlistFile=()=>({text:async()=>{state.pcb="other";return "wrong";}});
+  assert.equal((await read("sch_Netlist.getNetlist")).ok,false);
+});

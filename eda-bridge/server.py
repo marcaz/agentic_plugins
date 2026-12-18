@@ -45,6 +45,60 @@ def _recv_exact(sock, n):
     return buf
 
 
+def windows_peer_image(sock):
+    """Match the reverse loopback TCP tuple to its owning Windows process."""
+    if sys.platform != "win32":
+        return None
+    import ctypes as ct
+    from ctypes import wintypes as wt
+
+    peer, port = sock.getpeername()
+    host, local_port = sock.getsockname()
+    if host != HOST or peer != HOST:
+        return None
+    table = ct.windll.iphlpapi.GetExtendedTcpTable
+    size = wt.DWORD()
+    # TCP_TABLE_OWNER_PID_ALL = 5, ERROR_INSUFFICIENT_BUFFER = 122.
+    if table(None, ct.byref(size), False, socket.AF_INET, 5, 0) != 122:
+        return None
+    buf = ct.create_string_buffer(size.value)
+    if table(buf, ct.byref(size), False, socket.AF_INET, 5, 0):
+        return None
+    address = int.from_bytes(socket.inet_aton(HOST), "little")
+    match = (address, socket.htons(port), address, socket.htons(local_port))
+    count, = struct.unpack_from("<I", buf)
+    for i in range(count):
+        # MIB_TCPROW_OWNER_PID has six DWORD fields, beginning with connection state.
+        state, src, sport, dst, dport, pid = struct.unpack_from("<6I", buf, 4 + 24*i)
+        if state != 5 or (src, sport, dst, dport) != match:
+            continue
+        kernel = ct.WinDLL("kernel32")
+        kernel.OpenProcess.restype = wt.HANDLE
+        handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return None
+        try:
+            length = wt.DWORD(32768)
+            path = ct.create_unicode_buffer(length.value)
+            if kernel.QueryFullProcessImageNameW(wt.HANDLE(handle), 0, path, ct.byref(length)):
+                return path.value
+        finally:
+            kernel.CloseHandle(wt.HANDLE(handle))
+    return None
+
+
+def trusted_origin(sock, origin):
+    if not origin:
+        return True
+    configured = os.environ.get("FC_BRIDGE_WS_ORIGIN")
+    if configured:
+        return origin == configured
+    if origin != "https://pro.easyeda.com" or not os.environ.get("ProgramFiles"):
+        return False
+    expected = os.path.join(os.environ["ProgramFiles"], "easyeda-pro", "easyeda-pro.exe")
+    return os.path.normcase(windows_peer_image(sock) or "") == os.path.normcase(expected)
+
+
 def ws_handshake(sock):
     data = b""
     while b"\r\n\r\n" not in data:
@@ -58,7 +112,7 @@ def ws_handshake(sock):
             k, v = line.split(":", 1)
             headers[k.strip().lower()] = v.strip()
     origin = headers.get("origin")
-    if origin and origin != os.environ.get("FC_BRIDGE_WS_ORIGIN"):
+    if not trusted_origin(sock, origin):
         raise ConnectionError("unexpected WebSocket Origin")
     key = headers.get("sec-websocket-key")
     if not key:
