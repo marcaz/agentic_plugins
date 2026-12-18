@@ -11,7 +11,7 @@ import circuit
 COLLECTIONS = ("components", "wires", "graphics", "ports", "flags")
 MARKERS = {"ports": ("direction", ("IN", "OUT", "BI")),
            "flags": ("flag", ("Power", "Ground", "AnalogGround", "ProtectGround"))}
-VOLATILE = {"project", "session", "expected", "timestamp", "recovery", "unsaved"}
+VOLATILE = {"project", "session", "expected", "timestamp", "recovery", "unsaved", "saveState"}
 INPUT_ERRORS = (KeyError, TypeError, IndexError, AttributeError, ValueError)
 
 

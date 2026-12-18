@@ -11,7 +11,8 @@ import circuit
 import engineering
 import epru
 import projects
-from workflow import read, schematic_context
+from version import PROTOCOL, VERSION
+from workflow import SAVE_STATE_REASON, read, schematic_context
 
 
 def electrical(tree):
@@ -73,7 +74,10 @@ def capture(rpc, native=None):
         if result["outcome"] == "incomplete":
             shot["errors"].append({"schematic": group["schematic"], "error": result["error"]})
     shot["erc"] = dict(outcome="violations" if findings else "clean", findings=findings)
-    shot.update(timestamp=time.time(), unsaved=None)
+    # unsaved stays None for compatibility. None means unknown, never durable.
+    shot.update(timestamp=time.time(), unsaved=None, saveState={
+        "documents": [{"uuid": page.get("id"), "type": 1, "unsaved": "unknown"} for page in shot["pages"]],
+        "durable": "unknown", "reason": SAVE_STATE_REASON})
     if shot["coverage"] != "complete" or shot["errors"]:
         shot.update(coverage="partial", outcome="incomplete")
         shot["erc"]["outcome"] = "incomplete"
@@ -180,7 +184,7 @@ def execute_project(args, rpc):
     if before.get("unsaved") is not False or before.get("recovery") != evidence:
         raise ValueError("certify the destination recovery snapshot before applying")
     info = rpc("info")
-    if info.get("extension") != "1.0.0-rc.5" or info.get("protocol") != 2:
+    if info.get("extension") != VERSION or info.get("protocol") != PROTOCOL:
         raise ValueError("project editing requires the matching extension")
     check_marker_support(info.get("editor"), before, expected["steps"])
     checked_spec(before, expected["request"], rpc)

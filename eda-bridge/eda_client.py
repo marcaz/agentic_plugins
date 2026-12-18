@@ -28,14 +28,20 @@ SERVER = os.path.join(HERE, "server.py")
 
 
 # ---------------- bridge client ----------------
-def _http(path, body=None, timeout=90):
+def _request(path, body=None, timeout=90):
+    """One HTTP exchange. Raises urllib/OS errors. The token is sent, never returned or printed."""
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(HTTP + path, data=data, headers={"Content-Type": "application/json"})
-    if body and body.get("op") == "apply_plan" and os.environ.get("FC_BRIDGE_TOKEN"):
+    authorized = path == "/auth" or (isinstance(body, dict) and body.get("op") == "apply_plan")
+    if authorized and os.environ.get("FC_BRIDGE_TOKEN"):
         req.add_header("Authorization", "Bearer " + os.environ["FC_BRIDGE_TOKEN"])
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read())
+
+
+def _http(path, body=None, timeout=90):
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return json.loads(r.read())
+        return _request(path, body, timeout)
     except urllib.error.URLError as e:
         sys.exit(f"bridge server not reachable at {HTTP} ({e.reason}). Start: python \"{SERVER}\"")
 
@@ -149,6 +155,7 @@ def apply_set_net(net, lines, vias, arcs=(), pours=()):
 
 def cmd_workflow(a):
     import workflow
+    from version import PROTOCOL, VERSION
     try:
         import automation
         if getattr(a, "out", None) and os.path.exists(a.out):
@@ -157,7 +164,7 @@ def cmd_workflow(a):
             raise ValueError("journal and output must use different paths")
         if a.cmd=="project-apply":
             status = _http("/status")
-            if status.get("server")!="1.0.0-rc.5" or status.get("protocol")!=2:
+            if status.get("server")!=VERSION or status.get("protocol")!=PROTOCOL:
                 raise ValueError("project editing requires the matching server")
         result = automation.run(a, rpc) if getattr(a,"automation",False) else workflow.execute(a, _http, rpc)
         if getattr(a, "out", None) and a.cmd != "circuit-preview":
@@ -174,7 +181,7 @@ def cmd_workflow(a):
         print(json.dumps(result, ensure_ascii=False, indent=2))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, SystemExit, zipfile.BadZipFile) as exc:
         print(json.dumps({"outcome": "incomplete", "error": str(exc),
-                          "readback_required": a.cmd in ("apply","project-apply")}))
+                          "readback_required": a.cmd in ("apply","project-apply")}, ensure_ascii=False))
         raise SystemExit(2)
     if result.get("target_status") == "unresolved":
         raise SystemExit(2)
@@ -284,6 +291,7 @@ def build_parser(description=__doc__, dump_dir=None):
         p.set_defaults(fn=cmd_workflow)
         if name == "doctor":
             p.add_argument("--pcb")
+            p.add_argument("--expect-project", help="stop unless the LIVE editor context is this project UUID")
         if name == "drc":
             p.add_argument("--json", action="store_true", help="JSON is the default")
         if name in ("inspect-drc", "repair-plan"):

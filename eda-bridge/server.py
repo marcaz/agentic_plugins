@@ -4,12 +4,15 @@
   HTTP       http://127.0.0.1:8767 <- eda_client.py (or a project wrapper) talks to this
       GET  /status
       POST /rpc   {"op": "...", "path": ..., "args": [...], "params": {...}, "timeout": 60}
+      POST /auth  {} -> {"accepted": bool}  (checks the Bearer token, never echoes it)
 
 Run (keep it running):  python server.py   (from the eda-bridge plugin folder)
 """
 from policy import classify
+from version import PROTOCOL, VERSION
 import base64
 import hashlib
+import hmac
 import json
 import os
 import socket
@@ -25,6 +28,9 @@ HTTP_PORT = int(os.environ.get("FC_BRIDGE_HTTP_PORT", 8767))
 PING_S = 4
 LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "server.log")
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+# apply_plan kinds that need the exact extension release (not only the protocol).
+VERSIONED_KINDS = ("project-begin", "project-next", "sheet-edit")
+LOGGED_KINDS = ("project-begin", "project-next", "schematic", "sheet-edit")
 
 
 def log(msg):
@@ -168,6 +174,7 @@ class Bridge:
         self.lock = threading.Lock()
         self.sock = None
         self.hello = None
+        self.hello_at = None
         self.connected_at = None
         self.last_rx = None
         self.pending = {}  # id -> [Event, reply]
@@ -178,7 +185,8 @@ class Bridge:
         with self.lock:
             old = self.sock
             self.cancel_pending()
-            self.sock, self.hello, self.connected_at, self.last_rx = sock, None, time.time(), time.time()
+            self.sock, self.hello, self.hello_at = sock, None, None
+            self.connected_at, self.last_rx = time.time(), time.time()
         if old:
             try:
                 old.close()
@@ -212,10 +220,10 @@ class Bridge:
             if req.get("op") == "apply_plan":
                 hello = (self.hello or {}).get("info", {})
                 expected = req["params"]["expected"]
-                if (req["params"].get("kind") in ("project-begin", "project-next")
-                        and hello.get("extension") != "1.0.0-rc.5"):
-                    return {"ok": False, "error": "project commands require a matching extension"}
-                if hello.get("protocol") != 2 or expected.get("session") != hello["context"].get("session"):
+                if req["params"].get("kind") in VERSIONED_KINDS and hello.get("extension") != VERSION:
+                    return {"ok": False, "error": req["params"]["kind"].split("-")[0]
+                            + " commands require a matching extension"}
+                if hello.get("protocol") != PROTOCOL or expected.get("session") != hello["context"].get("session"):
                     return {"ok": False, "error": "stale session or unsupported extension"}
                 req = dict(req, deadline=int((time.time() + timeout) * 1000))
             elif category != "read":
@@ -243,6 +251,7 @@ class Bridge:
             self.last_rx = time.time()
             if msg.get("kind") == "hello":
                 self.hello = msg
+                self.hello_at = time.time()
             elif msg.get("kind") == "res":
                 item = self.pending.pop(msg.get("id"), None)
                 if item:
@@ -252,8 +261,12 @@ class Bridge:
     def status(self):
         with self.lock:
             up = self.sock is not None
-        return {"server": "1.0.0-rc.5", "protocol": 2, "connected": up, "connected_at": self.connected_at, "last_rx": self.last_rx,
-                "hello": self.hello, "ws": f"ws://{HOST}:{WS_PORT}"}
+            hello, at = self.hello, self.hello_at or self.connected_at
+        # The hello is captured once when the extension connects. It is never the live context.
+        label = {"source": "connect-time", "connectedAt": at,
+                 "ageSeconds": None if at is None else max(0.0, time.time() - at)}
+        return {"server": VERSION, "protocol": PROTOCOL, "connected": up, "connected_at": self.connected_at,
+                "last_rx": self.last_rx, "hello": hello, "helloContext": label, "ws": f"ws://{HOST}:{WS_PORT}"}
 
 
 BRIDGE = Bridge()
@@ -264,8 +277,8 @@ def matches_project(msg, target):
         return False
     info = msg.get("info")
     ctx = info.get("context") if isinstance(info, dict) else None
-    return (isinstance(ctx, dict) and ctx.get("project") == target and info.get("protocol") == 2
-            and info.get("extension") == "1.0.0-rc.5")
+    return (isinstance(ctx, dict) and ctx.get("project") == target and info.get("protocol") == PROTOCOL
+            and info.get("extension") == VERSION)
 
 
 def serve_ws_client(sock, addr):
@@ -358,9 +371,17 @@ class Http(BaseHTTPRequestHandler):
         else:
             self._json(404, {"error": "not found"})
 
+    def authorized(self):
+        token = os.environ.get("FC_BRIDGE_TOKEN")
+        given = self.headers.get("Authorization") or ""
+        return bool(token) and hmac.compare_digest(given.encode(), ("Bearer " + token).encode())
+
     def do_POST(self):
         if not self.trusted() or self.headers.get_content_type() != "application/json":
             return self._json(403, {"error": "local JSON calls only"})
+        if self.path == "/auth":
+            # Reports only whether this client's token would be accepted for writes.
+            return self._json(200, {"accepted": self.authorized()})
         if self.path != "/rpc":
             return self._json(404, {"error": "not found"})
         try:
@@ -376,13 +397,12 @@ class Http(BaseHTTPRequestHandler):
                 raise ValueError()
             category = classify(req)
             if req.get("op") == "apply_plan":
-                token = os.environ.get("FC_BRIDGE_TOKEN")
-                if not token or self.headers.get("Authorization") != "Bearer " + token:
+                if not self.authorized():
                     return self._json(200, {"ok": False, "error": "set FC_BRIDGE_TOKEN on server and client for writes"})
             res = BRIDGE.rpc(req, timeout)
             if category != "read":
                 operation = (req.get("params") or {}).get("kind")
-                if operation not in ("project-begin", "project-next", "schematic"):
+                if operation not in LOGGED_KINDS:
                     operation = "other"
                 log(f"category={category} operation={operation} ok={res.get('ok')}")
         except (ValueError, KeyError, TypeError, AttributeError, RecursionError):

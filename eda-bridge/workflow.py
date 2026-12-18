@@ -2,10 +2,12 @@
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import time
 
 from diagnostics import compare, damaged, drc, sections
+from version import PROTOCOL, VERSION
 
 KINDS = ("lines", "arcs", "vias", "pours")
 
@@ -70,19 +72,95 @@ def schematic_pins(rpc, designator):
     return {"context": export["context"], "designator": designator, "pins": rows}
 
 
-def doctor(http, rpc, pcb=None):
-    report = {}
+SAVE_STATE_REASON = "EasyEDA API exposes no save state"
+SHEET_EDITS = {"text-replace": ("text.modify",), "nc-wire": ("pin.noConnect", "wire.create"),
+               "wire-split": ("wire.modify", "wire.create"), "device-replace": ("component.modify",),
+               "footprint-bind": ("component.modify",)}
+
+
+def _write_auth(http):
+    """Token presence and server acceptance, never the token itself."""
+    present = bool(os.environ.get("FC_BRIDGE_TOKEN"))
+    try:
+        reply = http("/auth", {})
+        accepted = reply.get("accepted") if isinstance(reply, dict) else None
+    except (OSError, SystemExit, ValueError, TypeError, AttributeError):
+        accepted = None
+    accepts = accepted if isinstance(accepted, bool) else "unknown"
+    return {"tokenPresent": present, "serverAccepts": accepts, "writesEnabled": present and accepts is True}
+
+
+def _handshake(status):
+    hello = status.get("hello") if isinstance(status.get("hello"), dict) else {}
+    info = hello.get("info") if isinstance(hello.get("info"), dict) else {}
+    label = status.get("helloContext") if isinstance(status.get("helloContext"), dict) else {}
+    at = label.get("connectedAt", status.get("connected_at"))
+    age = label.get("ageSeconds")
+    if age is None and isinstance(at, (int, float)):
+        age = max(0.0, time.time() - at)
+    return {"version": hello.get("version") or info.get("extension"), "connectedAt": at, "ageSeconds": age,
+            "source": "connect-time", "context": info.get("context"), "contextIsCurrent": None}
+
+
+def _live_context(live):
+    ctx = live.get("context") if isinstance(live.get("context"), dict) else {}
+    doc = live.get("doc") if isinstance(live.get("doc"), dict) else {}
+    kind = ctx.get("type") if ctx.get("type") is not None else doc.get("documentType")
+    uuid = ctx.get("pcb") or doc.get("uuid")
+    # The extension reports project null when the document belongs to another project. Keep it null.
+    project = ctx.get("project") if ctx else doc.get("parentProjectUuid")
+    result = {"source": "live", "project": project,
+              "documentType": kind, "documentUuid": uuid, "tab": ctx.get("tab") or doc.get("tabId"),
+              "session": ctx.get("session")}
+    # Protocol 2 names the active document "pcb" even on schematic pages. Label it by type here.
+    if kind == 1:
+        result["page"] = uuid
+    elif kind == 3:
+        result["pcb"] = uuid
+    return result
+
+
+def _edit_types(live, context):
+    sheet = live.get("sheetEdits") if isinstance(live.get("sheetEdits"), dict) else {}
+    current = live.get("extension") == VERSION and live.get("protocol") == PROTOCOL
+    legacy = bool(live.get("schematicEdits"))
+    schematic = {name: legacy for name in ("place", "wire", "rename")}
+    for name, ops in SHEET_EDITS.items():
+        schematic[name] = current and all(sheet.get(op) is True for op in ops)
+    pcb = live.get("protocol") == PROTOCOL and bool(context.get("session") and context.get("project"))
+    return {"schematic": schematic, "pcb": {"retag": pcb, "repour": pcb}}
+
+
+def _save_state(context):
+    documents = []
+    if context.get("documentUuid"):
+        documents.append({"uuid": context["documentUuid"], "type": context.get("documentType"), "unsaved": "unknown"})
+    return {"documents": documents, "durable": "unknown", "reason": SAVE_STATE_REASON}
+
+
+def _ready(report, state):
+    kind = (report.get("context") or {}).get("documentType")
+    document = {1: "schematic", 3: "pcb"}.get(kind)
+    readiness = {"read": "ready" if state in ("ready", "schematic_ready") else "not_ready", "document": document}
+    if readiness["read"] != "ready":
+        readiness["reason"] = state
+    return dict(report, state=state, readiness=readiness)
+
+
+def doctor(http, rpc, pcb=None, expect_project=None):
+    """Read readiness, edit types, write auth and save state are separate fields.
+    The project check uses the LIVE info context only, never the connect-time hello."""
+    report = {"project": {"expected": expect_project, "matches": None}}
     try:
         status = http("/status")
     except (OSError, SystemExit, ValueError):
-        return {"state": "server_unavailable"}
+        return _ready(report, "server_unavailable")
     if not status.get("connected"):
-        return {"state": "socket_disconnected"}
-    report["versions"] = {"client":"1.0.0-rc.5", "server":status.get("server"),
-                          "server_protocol":status.get("protocol")}
-    report["handshake"] = status.get("hello")
-    if status.get("connected_at"):
-        report["handshake_age_seconds"] = time.time() - status["connected_at"]
+        return _ready(report, "socket_disconnected")
+    report["versions"] = {"client": VERSION, "server": status.get("server"),
+                          "server_protocol": status.get("protocol")}
+    report["handshake"] = _handshake(status)
+    report["writeAuth"] = _write_auth(http)
     try:
         live = report["live"] = rpc("info", timeout=5)
         if not isinstance(live, dict):
@@ -90,22 +168,32 @@ def doctor(http, rpc, pcb=None):
         report["versions"].update(editor=live.get("editor"), extension=live.get("extension"),
                                   extension_protocol=live.get("protocol"))
     except (OSError, SystemExit, ValueError):
-        return dict(report, state="editor_unresponsive")
+        report.pop("live", None)
+        return _ready(report, "editor_unresponsive")
+    current = report["context"] = _live_context(live)
+    hello = report["handshake"]["context"]
+    report["handshake"]["contextIsCurrent"] = isinstance(hello, dict) and hello == live.get("context")
+    if expect_project is not None:
+        report["project"]["matches"] = current["project"] == expect_project
+    report["editTypes"] = _edit_types(live, current)
+    report["saveState"] = _save_state(current)
+    if report["project"]["matches"] is False:
+        return _ready(report, "wrong_project")
     if not pcb and (live.get("doc") or {}).get("documentType") == 1:
         try:
             report["schematic"] = schematic_context(live)
         except ValueError:
-            return dict(report, state="inconsistent_schematic")
-        return dict(report, state="schematic_ready" if live.get("schematicNetlist") else "unsupported_capability")
+            return _ready(report, "inconsistent_schematic")
+        return _ready(report, "schematic_ready" if live.get("schematicNetlist") else "unsupported_capability")
     try:
         ctx = context(live)
     except ValueError:
-        return dict(report, state="no_active_pcb")
+        return _ready(report, "no_active_pcb")
     if pcb and ctx["pcb"] != pcb:
-        return dict(report, state="wrong_pcb")
-    if live.get("protocol") != 2 or not ctx.get("session") or not ctx.get("project"):
-        return dict(report, state="unsupported_capability")
-    return dict(report, state="ready")
+        return _ready(report, "wrong_pcb")
+    if live.get("protocol") != PROTOCOL or not ctx.get("session") or not ctx.get("project"):
+        return _ready(report, "unsupported_capability")
+    return _ready(report, "ready")
 
 
 class Reader:
@@ -319,7 +407,7 @@ def apply_reviewed(plan, recovery, rpc):
 
 def execute(args, http, rpc):
     if args.cmd == "doctor":
-        return doctor(http, rpc, args.pcb)
+        return doctor(http, rpc, args.pcb, getattr(args, "expect_project", None))
     if args.cmd == "schematic-pins":
         return schematic_pins(rpc, args.designator)
     if args.cmd == "schematic-netlist":
