@@ -39,7 +39,13 @@ PLAN_KEYS = {"kind", "format", "edit", "expected", "request", "baseline", "steps
 PRE_WRITE_ERRORS = ("stale sheet-edit plan", "stale target", "not approved", "sheet changed during approval",
                     "expired or changed context", "invalid", "plan in progress", "missing scope",
                     "stale session", "blocked", "sheet commands require", "set FC_BRIDGE_TOKEN",
-                    "unsupported", "missing native function")
+                    "unsupported", "missing native function",
+                    # validateSheetEdit / checkContacts / segments in extension/dist/index.js
+                    "refused step", "repeated wire segment", "unintended contact",
+                    "use nonzero orthogonal segments",
+                    # editState/sheetState read failures (always before confirmPlan or step execution)
+                    "incomplete schematic read", "incomplete wire state", "incomplete component pin map",
+                    "missing or duplicate primitive ID", "missing or mismatched schematic netlist")
 TOKEN_MESSAGE = "set FC_BRIDGE_TOKEN on server and client for writes"
 
 
@@ -372,8 +378,10 @@ def apply(plan, recovery, rpc, snapshot=None):
                    for i, s in enumerate(plan["steps"])]
     try:
         reply = rpc("apply_plan", params=dict(plan, recovery=reference), timeout=600)
-    except SystemExit as exc:
-        error = str(exc.code).split("failed: ", 1)[-1]
+    except (SystemExit, OSError) as exc:
+        # eda_client.rpc exits on an error reply; a client-side read timeout raises instead (effects unknown).
+        error = (str(exc.code).split("failed: ", 1)[-1] if isinstance(exc, SystemExit)
+                 else "client timeout or transport error, effects unknown: " + (str(exc) or type(exc).__name__))
         if error.startswith(PRE_WRITE_ERRORS):
             return dict(result, outcome="not_applied", steps=unattempted, error=error, editorVerification=None,
                         verification={"state": "not_run"}, item=None, readbackRequired=False,

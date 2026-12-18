@@ -242,6 +242,9 @@ def _expand(snapshot, request):
         parent = {k: parents[0][k] for k in ("board", "schematic", "schematicName") if k in parents[0]}
         page = dict(parent, id=alias, name=item["name"], components=[], wires=[], obstacles=[],
                     ports=[], flags=[], graphics=[], coverage="complete")
+        if "annotationCoverage" in parents[0]:
+            # A new page starts empty, so the extension reports complete annotation coverage.
+            page["annotationCoverage"] = {"Text": "complete", "Attribute": "complete", "nc": "complete"}
         pages[alias] = page
         shot["pages"].append(page)
         steps.append(dict(action="create-page", page=alias, name=item["name"], schematic=item["schematic"]))
