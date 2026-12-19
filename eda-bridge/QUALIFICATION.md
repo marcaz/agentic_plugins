@@ -1,15 +1,43 @@
-# FC Bridge 1.0.0-rc.5 qualification
+# FC Bridge 1.0.0-rc.6 qualification
 
 This candidate combines the project, routing, engineering, layout and transfer stages in one package. Production sign-off remains open.
 
 | Environment | Result | Coverage |
 | --- | --- | --- |
-| Windows, Python 3.12.10, Node 24.19.0, simulated editor | Passed | Packaged extension over isolated HTTP and WebSocket ports, PCB regression, schematic placement, wire, rename, single wire recovery, multi-sheet block, port and flag readback |
+| Windows, Python 3.12.10, Node 24.19.0, simulated editor (rc.6) | Passed | rc.6 commands below, packaged extension over isolated HTTP and WebSocket ports, PCB regression, schematic placement, wire, rename, single wire recovery, multi-sheet block, port and flag readback |
 | Mixed versions | Limited | Doctor reports separate versions. Project writes require matching server and extension with protocol 2. Earlier reads depend on the available catalog. |
-| EasyEDA Pro 4.1.128, Full Online | Partial | Five disposable projects, live library reads and restored archives. Placement, wires, rename and empty sheet transfer passed. Direct marker writes failed verification. |
+| EasyEDA Pro 4.1.128, Full Online (rc.5, historical) | Partial | Five disposable projects, live library reads and restored archives. Placement, wires, rename and empty sheet transfer passed. Direct marker writes failed verification. |
+| EasyEDA Pro 4.1.128, rc.6 | Pending | No live reads or writes of rc.6 performed yet. |
 | Other editor builds | Unverified | The manifest engine range is a target. |
 
-## Live findings on 4.1.128
+## rc.6 offline results
+
+Run on Windows with Python 3.12.10 and Node 24.19.0 from the plugin directory after `python -B build_eext.py`:
+
+- `python -B -m unittest discover -s tests`: 202 tests passed, 3 skipped (opt-in private-fixture tests, enabled by `EDA_BRIDGE_PRIVATE_FIXTURES`).
+- `node --test tests/extension.test.js`: 47 tests passed against the simulated editor, including the `tests/ext_*.test.js` files it loads.
+
+Offline coverage uses synthetic fixtures for every rc.6 item: NC tri-state pin reads, text capture and replacement, NC-to-wire, wire split, device replacement planning, board inventory, scoped PCB reads with timeouts and prompt stops, bounded PCB netlist and labelled sync fallback, footprint resolution and layer coverage, clone preview and binding verification, copper `overall` with unknown teardrops, netlist-level project diff, recovery ZIP checks, stale handshake detection and supplier ERC explanations. The extension archive keeps UUID `fcedabridge000000000000000000001` and matches the manifest and JavaScript byte for byte.
+
+## rc.6 live results
+
+- Disposable project: `EDA_BRIDGE_DISPOSABLE_TEST_rc6`, UUID `93b43f956a1044b9a076f0bc886ea285`, created with File > Project Save as (a copy).
+- Editor: EasyEDA Pro 4.1.128.
+- Live qualification of rc.6 is **pending**. The rc.6 extension must be installed in the editor and the bridge server running. No live reads or writes of rc.6 have been performed yet.
+
+## Remaining unverified in rc.6
+
+- Every rc.6 command against a live editor, including identity confirmation with `doctor --expect-project` and the connect-time hello label.
+- Live writes: text replacement, NC-to-wire, wire split, device replacement and footprint binding. Each needs a separately authorized plan on the disposable project.
+- Whether `NoConnected` is reported for unflagged pins on 4.1.128. Until confirmed, such pins may read `nc: "unknown"`.
+- Save or sync prompt detection in `pcb-read`, which is heuristic, and tab restoration after a scoped read.
+- Bounded PCB netlist timing on a populated board.
+- The footprint and symbol switch options of `sch_PrimitiveComponent.modify` on 4.1, which may be no-ops. There is no device-swap API.
+- Field mappings reported as `unknown`: footprint pad corner radius unit, `specialPad` shapes, 3D model location, the spelling of a non-default `TrackPhysics` net rule and the recovery ZIP record to snapshot primitive mapping.
+- Supplier listing `otherProperty` key names for live supplier explanations.
+- Teardrop coverage. `overall` stays incomplete and manual teardrop inspection remains pending by design.
+
+## Live findings on 4.1.128 (rc.5, historical)
 
 - RC1 rejected a horizontal preview. RC5 accepted the same class of preview on both affected sheets without mutating either one. In a disposable project a valid preview also passed with a point-only wire present. New zero-length wires, diagonal wires and contact with a foreign point were rejected.
 - RC5 read two complete sheets, checked numbered pins, produced SVG previews, placed two C25804 test devices, connected R3.2 to R4.1, then renamed their net. Independent export confirmed the other pins were unchanged. Circuit and project verification passed. ERC reported two resolved floating pins and no new finding for this wire. The other test pins were intentionally open.

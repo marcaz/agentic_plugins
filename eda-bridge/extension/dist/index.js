@@ -3,7 +3,7 @@
 // Connects to the local server tools/eda_bridge/server.py at ws://127.0.0.1:8776 and runs
 // generic RPC calls against the `eda` API. Reconnects by itself whenever the link is down.
 var edaEsbuildExportName = (() => {
-  const VERSION = "1.0.0-rc.5";
+  const VERSION = "1.0.0-rc.6";
   // Server reads this JSON catalog too. Only apply_plan can execute writes.
   const POLICY = {
     "read": ["project_scan", "project_snapshot", "schematic_plan", "ping", "info", "dump_pcb", "list_api", "call", "invoke",

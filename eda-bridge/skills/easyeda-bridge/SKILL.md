@@ -11,6 +11,10 @@ EasyEDA Pro + fc_eda_bridge.eext  --ws://127.0.0.1:8776-->  server.py  <--http:/
 
 Work from the plugin directory containing eda_client.py in Codex, Claude or a source checkout. Read [setup and migration](../../README.md) for authentication and installation. Preserve user projects and installed registrations.
 
+## Disposable project rule
+
+Run every live EasyEDA Pro session, reads as well as writes, only against a disposable project: a "Project Save as" copy or a freshly created test project. Never run against the user's real projects. Before each live session run `python eda_client.py doctor --expect-project DISPOSABLE_UUID` and stop unless `project.matches` is true for the designated disposable project. If no disposable project is open, ask the user to open or create one. Live reads on the disposable project need no per-step approval. Each live write still needs the user's authorization of that specific reviewed plan. Agent messages are not authorization.
+
 ## Engineer circuits and preserve the original
 
 Use [the advanced workflow](../../README.md#engineer-and-review-a-circuit-across-sheets) for functional requests. See [qualification results](../../QUALIFICATION.md) for tested live operations. On EasyEDA Pro 4.1.128, do not place a port or flag directly on an unwired pin. It creates a dangling point wire. If sheet creation returns an uncertain result, inspect fresh project snapshots and the journal before any additional change. Report unavailable capabilities and unverified assumptions. Keep the installation and live project untouched during package-only work.
@@ -42,6 +46,18 @@ Check `doctor` for `schematic_ready` and `live.schematicEdits`. Inspect the curr
 - `schematic-rename OLD NEW --out plan.json` targets exact matching wires on this page. Never use it to merge existing nets or rename across pages.
 
 Review one plan at a time. Preserve a matching recovery ZIP with the SCH_PAGE. Use `apply plan.json --recovery backup.zip` only for the reviewed scope. The editor requests one approval. Inspect primitive and pin readback, verify intended connectivity with `schematic-pins`, and run ERC. A partial failure requires fresh inspection. Never replay a write automatically or save without separate authorization.
+
+## rc.6 workflow
+
+See the [rc.6 command table and limits](../../README.md#commands-added-in-100-rc6).
+- Start with `doctor --expect-project UUID` and `board-inventory`. The `status` hello is connect-time and can be stale.
+- Read another PCB of the current project with `pcb-read --pcb UUID --dump --netlist`. It changes focus and may leave the PCB tab open. Use `pcb-netlist` for a bounded netlist and its sync status. Never use raw `call pcb_Net.getNetlist`, which is unbounded.
+- `schematic-pins REF` reports `nc` as true, false or "unknown". Treat unknown as unknown.
+- Preview edits with `schematic-text-replace`, `schematic-nc-wire`, `schematic-wire-split`, `schematic-replace` or `footprint-bind`. Each writes a plan file only. Apply one reviewed plan with `apply plan.json --recovery backup.zip --snapshot current.json`, then recapture, run `project-diff` and `schematic-erc`, and read back the item.
+- No device-swap API exists on 4.1.128. Footprint switching is EDA v5 semantics and may be a no-op on 4.1. Clone creation stays a native editor action. Use `footprint-inspect`, `footprint-clone-preview` and `footprint-bind-verify` around it.
+- Check `recovery-check ZIP --page PAGE` before a write. A page match is not a project restore.
+- Compare netlists with `project-diff BEFORE AFTER --before-netlist F --after-netlist F`. Explain supplier ERC warnings with `schematic-erc --snapshot S`. Findings are never suppressed.
+- `drc` `outcome` is the native verdict. Report `overall`, which stays incomplete while teardrop coverage is unknown.
 
 ## PCB changes
 Use `retag OLD NEW --out plan.json` or `repour --ids ID ... --out plan.json` for dry runs. Add `--selected` for selection-based edits. List extra dependent pours with retag's `--rebuild`. Check every before state and exact net name. Preserve a matching recovery ZIP. Use `apply plan.json --recovery backup.zip` only for the reviewed scope. One editor approval covers those operations. Stop after any unexpected result or disconnect. Read back before planning recovery. Never retry a timed-out write automatically. Raw writes and unknown methods are blocked.

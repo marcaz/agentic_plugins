@@ -1,6 +1,6 @@
 # EasyEDA Pro bridge
 
-The Python client and local server use only the standard library. The plugin and extension are both version 1.0.0-rc.5. Their wire protocol is version 2. A separate EasyEDA MCP connection does not indicate FC Bridge availability.
+The Python client and local server use only the standard library. The plugin and extension are both version 1.0.0-rc.6. Their wire protocol is version 2. The rc.6 additions to protocol 2 are additive: new catalogued operations and new output fields only. A separate EasyEDA MCP connection does not indicate FC Bridge availability.
 
 **Release candidate.** Live wire creation, rename, placement and empty sheet transfer were verified on EasyEDA Pro 4.1.128. Direct port and flag placement on bare pins caused dangling-wire warnings and is blocked by the CLI on that build. See [qualification results](QUALIFICATION.md) before considering any edits.
 
@@ -21,7 +21,7 @@ The server accepts local JSON clients. It rejects HTTP requests with an Origin h
 
 Run `python eda_client.py doctor` with the schematic page active. Look for `schematic_ready`. The client, server and extension must all be updated to 0.2.1 or later. Restart the server after updating because it loads the catalog once at startup.
 
-For a single part, run `python eda_client.py schematic-pins U1`. It checks the exported project ID and requires one exact designator. An empty native net-name list can occur even when the export contains wired pins.
+For a single part, run `python eda_client.py schematic-pins U1`. It checks the exported project ID and requires one exact designator. An empty native net-name list can occur even when the export contains wired pins. Each pin reports `nc` as `true`, `false` or `"unknown"`. A No Connect flag is identified by the pin primitive ID, and `nc` stays `"unknown"` where the editor does not report the flag state. Unknown is never treated as connected or unconnected.
 
 Use `python eda_client.py schematic-netlist --format EasyEDA --out live.json` for a new UTF-8 file. Omit `--out` for JSON containing the page context and netlist text. The export can include multiple sheets. Match the exact component designator and pin numbers in the live data before drawing conclusions about wiring.
 
@@ -29,7 +29,7 @@ Raw reads include `sch_Netlist.getNetlist`, `sch_ManufactureData.getNetlistFile`
 
 ## Engineer and review a circuit across sheets
 
-Use matching 1.0.0-rc.5 packages. Review [engineering evidence](ENGINEERING.md), [placement and routing](CIRCUIT.md) and [project transfer](PROJECTS.md). The engineering agent chooses the circuit and records the sources, assumptions, calculations, devices and intended pin pairs. Python checks that evidence and builds explicit operations. It cannot certify hardware performance.
+Use matching 1.0.0-rc.6 packages. Review [engineering evidence](ENGINEERING.md), [placement and routing](CIRCUIT.md) and [project transfer](PROJECTS.md). The engineering agent chooses the circuit and records the sources, assumptions, calculations, devices and intended pin pairs. Python checks that evidence and builds explicit operations. It cannot certify hardware performance.
 
 Start on the intended schematic. Use private paths for all arguments below. The examples use short relative names for readability. Each output must be a new file.
 
@@ -109,6 +109,47 @@ Review the preview and preserve the matching project backup ZIP containing the o
 
 Inspect returned primitive IDs and pin changes. Recheck intended endpoints with `schematic-pins` and run ERC in the editor. Geometry readback alone cannot establish that an intended pin was connected. An incomplete result may follow a partial edit. Stop, inspect the page and recover before making a fresh plan. The bridge never saves or rolls back automatically.
 
+## Commands added in 1.0.0-rc.6
+
+Prefix commands with `python eda_client.py`. Reads are read-only RPCs. Edit commands only write a reviewed plan file. Writes go through `apply plan.json --recovery backup.zip [--snapshot current.json]` with the shared token, a recovery check, live-context and stale-state checks and one editor confirmation per plan. Nothing saves, syncs, reopens, retries, replays or rolls back automatically. Commands with `--out` write a new file.
+
+| Command | Purpose |
+|---|---|
+| `board-inventory [--out F]` | List the current project, boards, PCBs, schematics and open tabs. Each section reports its own state. |
+| `pcb-read --pcb UUID [--dump] [--netlist] [--format EasyEDA] [--timeout 60] [--ready-timeout 30] [--out F]` | Open one PCB of the current project, read it and restore the prior tab. Choose `--dump` and/or `--netlist`. `--timeout` bounds the netlist (1 to 600 s), `--ready-timeout` the document readiness (up to 60 s). |
+| `pcb-netlist [--pcb UUID] [--timeout 60] [--format EasyEDA] [--schematic-netlist F] [--dump F] [--out F]` | Bounded PCB netlist read. The state is `complete`, `empty`, `timeout`, `transport_timeout`, `invalid` or `error`. With a schematic netlist or dump it adds `sync`. The native netlist is compared first. The labelled component and pad fallback reports differences or `unknown`, never synchronized. |
+| `schematic-pins REF` (changed) | Pin nets with a tri-state `nc` and `ncFlagId` per pin and a `coverage` note (`nets`, `nc`). Partial NC coverage names the unreadable pins. |
+| `schematic-text-replace PAGE TEXT_ID (--expect S \| --expect-file F) (--new S \| --new-file F) [--out F]` | Preview replacing one Text primitive whose current content equals the expected text exactly. Text files are read as UTF-8 and not stripped. |
+| `schematic-nc-wire REF PIN --flag-id ID --line X1 Y1 X2 Y2 ... [--net NET] [--out F]` | Preview removing one No Connect flag and wiring the pin. The line starts at the pin. |
+| `schematic-wire-split WIRE_ID --spec split.json [--out F]` | Preview splitting one grouped wire and rerouting a branch. |
+| `schematic-replace REF LIBRARY_UUID DEVICE_UUID [--symbol keep] [--footprint keep\|adopt] [--pin-map F] [--pcb-dump F] [--out F]` | Preview a device replacement as a guarded attribute and footprint plan. |
+| `footprint-inspect (REF \| --footprint UUID) [--library project\|LIB_UUID] [--no-source] [--out F]` | Resolve the bound footprint in the project library first, then the supplier library. Reports pad geometry and layer coverage in mil. A failed project lookup is unresolved, never missing. |
+| `footprint-clone-preview edits.json [--snapshot S] [--out F]` | Preview a project-local footprint clone. Read-only. |
+| `footprint-bind spec.json [--out F]` | Preview a guarded footprint-only binding change. |
+| `footprint-bind-verify BEFORE AFTER PLAN [--pcb-before D] [--pcb-after D] [--sources-before F] [--sources-after F]` | Verify a binding change offline from snapshots. |
+| `recovery-check ZIP --page PAGE [--snapshot S] [--certified BEFORE.json]` | Compare a recovery ZIP with the affected page and report other pages. A page match is a local identity match, never a verified project restore. |
+
+Existing commands changed in place:
+
+- `doctor --expect-project UUID` stops unless the live editor context is that project. The project check uses the live context only. The `/status` hello is connect-time data, labelled with its source and age.
+- `apply --snapshot current.json` adds a recovery freshness check against the current snapshot.
+- `drc`, `inspect-drc`, `repair-plan` and `snapshot` add `copper` and `overall`. Raw `outcome` and exit codes are unchanged.
+- `project-diff BEFORE AFTER [--before-netlist F --after-netlist F]` adds `componentChanges`, `netChanges`, `coverage` and `netlist`. See [PROJECTS.md](PROJECTS.md).
+- `schematic-erc [--snapshot S] [--supplier-listings F] [--live-supplier]` adds `counts` and `supplierWarnings`. Every cause is labelled inferred. Findings are never removed or suppressed.
+
+### rc.6 limits
+
+- EasyEDA Pro 4.1.128 has no API to swap the device reference of a placed part. `schematic-replace` therefore plans attribute and footprint changes only.
+- The footprint and symbol switch options of `sch_PrimitiveComponent.modify` are marked EDA v5. On 4.1 they apply only to the same device and may be no-ops. Readback detects a no-op.
+- A No Connect flag is identified by the pin primitive ID. `nc` may be `"unknown"`, and unknown coverage keeps diffs and verification incomplete.
+- Save or sync prompt detection during `pcb-read` is a heuristic based on readiness and focus. A stop reports `not_ready_or_prompt`.
+- `pcb-read` changes editor focus while it runs and may leave the PCB tab open. It restores the prior tab when it can.
+- Raw `call pcb_Net.getNetlist` is unbounded and can hang. Use `pcb-netlist` or `pcb-read --netlist`.
+- `drc` `outcome: clean` is the native DRC verdict. `overall` is the verification verdict and stays `incomplete` while teardrop coverage is unknown. Manual teardrop inspection remains pending by design.
+- The hello shown by `status` is connect-time. Reconnect the extension after switching projects and confirm with `doctor --expect-project`.
+- Footprint clone creation stays a native editor action. The bridge previews the clone and guards only the binding change.
+- Unconfirmed field mappings are reported as `unknown`, never as zero or equal: the footprint pad corner radius unit, `specialPad` per-layer shapes, the 3D model location, the spelling of a non-default `TrackPhysics` net rule and the mapping from recovery ZIP records to snapshot primitive IDs.
+
 ## Diagnose a PCB
 
 Prefix commands with `python eda_client.py`.
@@ -116,10 +157,10 @@ Prefix commands with `python eda_client.py`.
 | Command | Result |
 |---|---|
 | `dump --out board.json` | Raw dump and normalized model with per-section coverage. Only complete reads can establish zero. |
-| `drc --json` | Strict verbose DRC leaves with original object pairs, category paths, units, positions and rule data. Exit 0 means clean, 1 means violations and 2 means incomplete. |
-| `inspect-drc --id ID [--net NET] [--backup backup.zip]` | Live object and selection evidence for both sides. A net query follows cursors and lists Region candidates. |
+| `drc --json` | Strict verbose DRC leaves with original object pairs, category paths, units, positions and rule data. Exit 0 means clean, 1 means violations and 2 means incomplete. `outcome` is the native DRC verdict. `overall` is the copper verification verdict and stays `incomplete` while teardrop coverage is unknown. |
+| `inspect-drc --id ID [--net NET] [--backup backup.zip]` | Live object and selection evidence for both sides. A net query follows cursors and lists Region candidates with a classification and its evidence. Also reports `copper` and `overall`. |
 | `repair-plan --dry-run --id ID [--net NET] [--backup backup.zip]` | Read-only guidance on unresolved evidence, affected pours and parent pads. This report cannot execute a deletion. |
-| `snapshot --out before.json` | Capture geometry, netlist, current rule configuration and strict DRC. An incomplete snapshot is still saved for diagnosis and exits 2. |
+| `snapshot --out before.json` | Capture geometry, bounded netlist, current rule configuration and strict DRC. `netlistState` distinguishes complete, empty, timeout, transport timeout, invalid and error. Also reports `copper` and `overall`. An incomplete snapshot is still saved for diagnosis and exits 2. |
 | `verify --before before.json [--plan plan.json]` | Compare a fresh snapshot with the same project and PCB. Report changed IDs, added, resolved and persistent DRC issues and small via drift. With a plan, check actual retags and dependent fills against the reviewed scope. Netlist changes still need review. |
 | `api pcb_PrimitivePour` or `api pcb_PrimitivePour.get --id ID` | Inspect runtime methods. Only catalogued reads are available to `call` and `invoke`. |
 
