@@ -503,27 +503,453 @@ def inspect(rpc, try_rpc, designator=None, footprint=None, library=None, source=
             "outcome": "complete" if complete else "incomplete"}
 
 
-# ---------------- EB-012 (clone preview, binding) ----------------
+# ---------------- EB-012: clone preview ----------------
+CLONE_KEYS = {"original", "clone", "instances", "pads", "maskOpenings", "pasteApertures", "silk", "model3d"}
+PAD_EDITS = {"x", "y", "width", "height", "rotation", "cornerRadius", "maskExpansion", "pasteExpansion"}
+REFUSED_KEYS = ("updateSource", "updateLibrary", "syncPcb", "updatePcb", "importChanges")
+WRITE_REFUSAL = "refused: existing source library entries are never updated and PCB synchronization is never triggered"
+
+
+def _recording(call, project):
+    """Wrap a try_rpc-shaped call and record every library read outside the project library."""
+    external = []
+
+    def wrapped(op, **kw):
+        args = kw.get("args") or []
+        if kw.get("path") in (GEOMETRY, SOURCE) and len(args) > 1 and args[1] not in (LIBRARY_PROJECT, project):
+            row = {"call": kw["path"], "libraryUuid": args[1]}
+            if row not in external:
+                external.append(row)
+        return call(op, **kw)
+    return wrapped, external
+
+
+def _pad_value(pad, field):
+    if field == "maskExpansion":
+        return pad["mask"]["expansion"]
+    if field == "pasteExpansion":
+        return pad["paste"]["expansion"]
+    return pad[field]
+
+
+def _covers(items, pads, sides):
+    out = []
+    for item in items:
+        if not isinstance(item, dict) or not isinstance(item.get("bbox"), list) or len(item["bbox"]) != 4:
+            raise ValueError("each opening needs a layer and bbox [minX, minY, maxX, maxY]")
+        side = sides.get(item.get("layer"))
+        if side is None:
+            raise ValueError("unsupported layer for this section: " + str(item.get("layer")))
+        out.append(dict(item, side=side, coversPads=sorted(p["number"] for p in pads if _inside(p, item["bbox"]))))
+    return out
+
+
+def _centroid(pads):
+    xs = [p["x"] for p in pads if _num(p.get("x"))]
+    ys = [p["y"] for p in pads if _num(p.get("y"))]
+    if not pads or len(xs) != len(pads) or len(ys) != len(pads):
+        return None
+    return [sum(xs) / len(xs), sum(ys) / len(ys)]
+
+
+def _instances(snapshot, uuid):
+    rows = []
+    for page in (snapshot or {}).get("pages") or []:
+        for comp in page.get("components") or []:
+            if isinstance(comp, dict) and comp.get("footprint") == uuid:
+                rows.append({"page": page.get("id"), "id": comp.get("id"), "ref": comp.get("ref"),
+                             "footprintLibrary": comp.get("footprintLibrary")})
+    return rows
+
+
 def clone_preview(rpc, request: dict, snapshot: dict | None = None) -> dict:
-    raise NotImplementedError("footprints.clone_preview")
+    """Read-only preview of a project-local footprint clone and its edits. No writes are possible here.
+
+    request = {"original": {"footprint": UUID, "library": "project"|UUID|null} | {"designator": REF},
+               "clone": {"library": "project", "name": NAME}, "instances": [componentId, ...],
+               "pads": {NUMBER: {x, y, width, height, rotation, cornerRadius, maskExpansion, pasteExpansion}},
+               "maskOpenings"?: [{layer, bbox}], "pasteApertures"?: [{layer, bbox}], "silk"?: [...],
+               "model3d"?: {...}}
+    Clone creation itself remains a native editor action (Footprint Manager).
+    """
+    if not isinstance(request, dict) or any(k in request for k in REFUSED_KEYS):
+        raise ValueError(WRITE_REFUSAL)
+    if set(request) - CLONE_KEYS:
+        raise ValueError("unsupported clone request fields: " + ", ".join(sorted(set(request) - CLONE_KEYS)))
+    clone = request.get("clone") or {}
+    if clone.get("library", LIBRARY_PROJECT) != LIBRARY_PROJECT:
+        raise ValueError("clone target must be the project library; " + WRITE_REFUSAL)
+    original = request.get("original") or {}
+    call = adapt(rpc)
+    project = project_library(call)
+    recorder, external = _recording(call, project)
+    if original.get("designator"):
+        read = inspect(rpc, recorder, designator=original["designator"], library=original.get("library"))
+    elif original.get("footprint"):
+        read = inspect(rpc, recorder, footprint=original["footprint"], library=original.get("library"))
+    else:
+        raise ValueError("original needs a footprint UUID or a designator")
+    reasons = [] if read["outcome"] == "complete" else ["original footprint read incomplete"]
+    if read["resolved"]["source"] == "unresolved":
+        raise ValueError("original footprint unresolved: " + str(read["resolved"].get("reason")))
+    before = read["pads"]
+    numbers = [p["number"] for p in before]
+    after, replacements = [], []
+    edits = request.get("pads") or {}
+    if not isinstance(edits, dict):
+        raise ValueError("pads must map pad numbers to field changes")
+    for number in edits:
+        if numbers.count(number) != 1:
+            raise ValueError(f"unknown or ambiguous pad number {number}")
+        if not isinstance(edits[number], dict) or set(edits[number]) - PAD_EDITS:
+            raise ValueError(f"unsupported pad fields for pad {number}")
+    for pad in before:
+        new = json.loads(json.dumps(pad))
+        for field, value in (edits.get(pad["number"]) or {}).items():
+            if not _num(value):
+                raise ValueError(f"pad {pad['number']} {field} must be a number")
+            old = _pad_value(pad, field)
+            if field == "maskExpansion":
+                new["mask"]["expansion"] = value
+            elif field == "pasteExpansion":
+                new["paste"]["expansion"] = value
+            else:
+                new[field] = value
+            if old != value:
+                replacements.append({"pad": pad["number"], "field": field, "before": old, "after": value})
+        after.append(new)
+    layers = read["layers"]
+
+    def section(key, listing, request_key, sides):
+        known = layers[key].get(listing) if layers[key]["state"] != "unknown" else "unknown"
+        if request_key in request:
+            return {"before": known, "after": _covers(request[request_key], after, sides), "changed": True}
+        return {"before": known, "after": "unchanged", "changed": False}
+    mask = {"expansion": [{"pad": a["number"], "before": b["mask"]["expansion"], "after": a["mask"]["expansion"]}
+                          for b, a in zip(before, after)],
+            "openings": section("mask", "openings", "maskOpenings", MASK_LAYERS)}
+    paste = {"expansion": [{"pad": a["number"], "before": b["paste"]["expansion"], "after": a["paste"]["expansion"]}
+                           for b, a in zip(before, after)],
+             "apertures": section("paste", "apertures", "pasteApertures", PASTE_LAYERS)}
+    silk = ({"before": layers["silk"].get("items", "unknown"), "after": request["silk"], "changed": True}
+            if "silk" in request else {"before": layers["silk"].get("items", "unknown"), "after": "unchanged",
+                                       "changed": False})
+    model_before = read["model3d"]
+    model_after = request.get("model3d", model_before)
+    if model_before.get("state") == "unknown" and "model3d" not in request:
+        aligned = "unknown"
+    else:
+        aligned = _centroid(before) is not None and _centroid(before) == _centroid(after) and model_after == model_before
+    for label, value in (("corner radius", [p["cornerRadius"] for p in before]),
+                         ("mask", [p["mask"]["expansion"] for p in before])):
+        if any(not _known(v) for v in value):
+            reasons.append(f"{label} unknown on some pads")
+    selected = request.get("instances") or []
+    if not isinstance(selected, list) or len(set(selected)) != len(selected):
+        raise ValueError("instances must be a list of distinct component IDs")
+    if snapshot is None:
+        affected = "unknown"
+        reasons.append("no project snapshot: affected instances unknown")
+    else:
+        affected = _instances(snapshot, read["footprint"])
+        ids = {row["id"] for row in affected}
+        missing = [i for i in selected if i not in ids]
+        if missing:
+            raise ValueError("selected instances do not use the original footprint: " + ", ".join(missing))
+        for row in affected:
+            row["selected"] = row["id"] in selected
+    return {"original": {"footprint": read["footprint"], "resolved": read["resolved"],
+                         "candidates": read["candidates"], "component": read["component"]},
+            "clone": {"library": LIBRARY_PROJECT, "name": clone.get("name"), "creation": "native editor action"},
+            "replacements": replacements, "affectedInstances": affected, "selectedInstances": selected,
+            "pads": [{k: p[k] for k in ("number", "x", "y", "width", "height", "rotation", "layerIds", "shape")}
+                     for p in after],
+            "cornerRadii": [{"pad": a["number"], "before": b["cornerRadius"], "after": a["cornerRadius"]}
+                            for b, a in zip(before, after)],
+            "mask": mask, "paste": paste, "silk": silk,
+            "model3d": {"before": model_before, "after": model_after, "aligned": aligned},
+            "ownership": {"library": LIBRARY_PROJECT, "libraryUuid": project or LIBRARY_PROJECT,
+                          "originalSource": read["resolved"]["source"]},
+            "externalAccess": external, "writes": [], "coverage": read["coverage"], "units": UNITS,
+            "reasons": reasons, "outcome": "incomplete" if reasons else "complete"}
+
+
+# ---------------- EB-012: guarded footprint-only binding ----------------
+BIND_FIELDS = {"ref", "componentId", "expectFootprint", "newFootprint"}
+
+
+def _footprint_id(value, label):
+    if (not isinstance(value, dict) or set(value) != {"uuid", "libraryUuid"}
+            or not all(isinstance(value[k], str) and value[k] for k in value)):
+        raise ValueError(f"{label} needs uuid and libraryUuid")
+    return {"uuid": value["uuid"], "libraryUuid": value["libraryUuid"]}
+
+
+def check_spec(spec):
+    """Validate a footprint-bind spec. Bindings match by component ID; the designator is only a check."""
+    if not isinstance(spec, dict) or any(k in spec for k in REFUSED_KEYS):
+        raise ValueError(WRITE_REFUSAL)
+    if set(spec) - {"bindings", "evidence"}:
+        raise ValueError("unsupported footprint-bind fields: " + ", ".join(sorted(set(spec) - {"bindings", "evidence"})))
+    rows = spec.get("bindings")
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("footprint-bind needs at least one binding")
+    out, seen = [], set()
+    for row in rows:
+        if not isinstance(row, dict) or set(row) != BIND_FIELDS:
+            raise ValueError("each binding needs exactly ref, componentId, expectFootprint and newFootprint")
+        if not isinstance(row["componentId"], str) or not row["componentId"] or not isinstance(row["ref"], str):
+            raise ValueError("binding needs a component ID and designator")
+        if row["componentId"] in seen:
+            raise ValueError("duplicate component ID " + row["componentId"])
+        seen.add(row["componentId"])
+        old, new = _footprint_id(row["expectFootprint"], "expectFootprint"), _footprint_id(row["newFootprint"], "newFootprint")
+        if old == new:
+            raise ValueError("binding for " + row["componentId"] + " keeps the same footprint")
+        out.append({"ref": row["ref"], "componentId": row["componentId"], "expectFootprint": old, "newFootprint": new})
+    return out
+
+
+def normal_pads(pads):
+    """Same normalisation as the extension: number, x, y, width, height, rotation, sorted layerIds."""
+    if not isinstance(pads, list) or not pads:
+        raise ValueError("missing footprint pads")
+    rows = []
+    for p in pads:
+        p = p if isinstance(p, dict) else {}
+        number = p.get("number", p.get("padNumber"))
+        row = {"number": number, "x": p.get("x"), "y": p.get("y"), "width": p.get("width"),
+               "height": p.get("height"), "rotation": p.get("rotation"),
+               "layerIds": sorted(p["layerIds"]) if isinstance(p.get("layerIds"), list) else None}
+        if (not isinstance(number, str) or not all(_num(row[k]) for k in ("x", "y", "width", "height", "rotation"))
+                or row["layerIds"] is None or not all(map(_num, row["layerIds"]))):
+            raise ValueError("incomplete footprint pad")
+        rows.append(row)
+    return sorted(rows, key=lambda r: (r["number"], r["x"], r["y"]))
+
+
+def request_from_footprint_bind(args) -> dict:
+    from pathlib import Path
+    spec = json.loads(Path(args.spec).read_text(encoding="utf-8-sig"))
+    return {"bindings": check_spec(spec)}
+
+
+def prepare_footprint_bind(rpc, request: dict) -> dict:
+    """Read target footprint evidence from the project library. Prior evidence in request is ignored."""
+    bindings = check_spec({"bindings": request.get("bindings")})
+    call = adapt(rpc)
+    project = project_library(call)
+    targets = {}
+    for row in bindings:
+        new = row["newFootprint"]
+        if new["libraryUuid"] != LIBRARY_PROJECT and (project is None or new["libraryUuid"] != project):
+            raise ValueError("refused: target footprint " + new["uuid"] + " is not in the project library; "
+                             + WRITE_REFUSAL)
+        found = resolve_geometry(rpc, call, new["uuid"], None, library=LIBRARY_PROJECT)
+        if found["resolved"]["source"] != "project":
+            raise ValueError("refused: target footprint " + new["uuid"] + " not readable from the project library ("
+                             + found["candidates"][0]["geometry"] + ")")
+        targets[new["uuid"]] = {"libraryUuid": new["libraryUuid"], "pads": normal_pads(found["geometry"].get("pads"))}
+    return {"bindings": bindings, "evidence": {"projectLibraryUuid": project, "targets": targets}}
+
+
+def build_footprint_bind(state: dict, request: dict) -> dict:
+    """One component.modify(set={footprint}) per binding. Never a library write, never a PCB call."""
+    bindings = check_spec({"bindings": request.get("bindings")})
+    targets = ((request.get("evidence") or {}).get("targets")) or {}
+    steps, rows = [], []
+    for row in bindings:
+        cid, new = row["componentId"], row["newFootprint"]
+        comp = state["components"].get(cid)
+        if not isinstance(comp, dict):
+            raise ValueError("unknown component ID " + cid + " on the active page (bindings match by ID)")
+        if comp.get("Designator") != row["ref"]:
+            raise ValueError(f"stale binding: component {cid} is {comp.get('Designator')}, not {row['ref']}")
+        live = comp.get("Footprint") if isinstance(comp.get("Footprint"), dict) else {}
+        if {"uuid": live.get("uuid"), "libraryUuid": live.get("libraryUuid")} != row["expectFootprint"]:
+            raise ValueError(f"stale binding: footprint of {row['ref']} ({cid}) changed since the spec was written")
+        target = targets.get(new["uuid"])
+        if not isinstance(target, dict) or target.get("libraryUuid") != new["libraryUuid"]:
+            raise ValueError("missing project footprint evidence for " + new["uuid"])
+        steps.append({"op": "component.modify", "id": cid, "before": comp, "set": {"footprint": new},
+                      "acceptReassignedFootprint": {"libraryUuid": new["libraryUuid"], "pads": target["pads"]}})
+        rows.append({"ref": row["ref"], "componentId": cid, "from": row["expectFootprint"], "to": new,
+                     "padNumbers": sorted({p["number"] for p in target["pads"]})})
+    review = {"bindings": rows, "libraryWrites": [], "pcbSync": "never", "sourceLibraryUpdates": "refused",
+              "matching": "component ID",
+              "notes": ["EasyEDA may assign a new project footprint ID on binding; it is accepted only in the same "
+                        "library with identical normalised pads and reported as reassigned.",
+                        "Verify afterwards with footprint-bind-verify (project snapshots, PCB dumps, original sources)."]}
+    return {"steps": steps, "expect": {"pins": {}, "groups": [], "unchanged": "all-other"}, "review": review}
+
+
+def interpret_footprint_bind(plan: dict, rows: list, verification: dict) -> dict:
+    bound = []
+    for step, row in zip(plan["steps"], rows):
+        requested = step["set"]["footprint"]["uuid"]
+        reassigned = row.get("reassigned")
+        bound.append({"componentId": step["id"], "status": row["status"], "requested": requested,
+                      "bound": (reassigned or {}).get("to", requested) if row["status"] == "completed" else None,
+                      "reassigned": reassigned})
+    statuses = {row["status"] for row in rows}
+    verified = isinstance(verification, dict) and verification.get("state") == "verified"
+    state = ("bound" if statuses == {"completed"} and verified else "unchanged" if statuses <= {"unattempted"}
+             else "partial" if "unattempted" in statuses else "uncertain")
+    return {"bindings": bound, "state": state, "pcbSync": "not triggered",
+            "next": ["Do not retry automatically.",
+                     "Capture a fresh project snapshot and PCB dump, then run footprint-bind-verify.",
+                     "Update the PCB only after review; this plan never synchronizes it."]}
+
+
+# ---------------- EB-012: offline verification ----------------
+PIN_FIELDS = ("number", "name", "x", "y", "net", "nc")
+MODEL_KEY = ("model", "3d")
+
+
+def _index(snapshot):
+    comps, wires = {}, {}
+    for page in (snapshot or {}).get("pages") or []:
+        pid = page.get("id")
+        for comp in page.get("components") or []:
+            if isinstance(comp, dict):
+                comps[comp.get("id")] = (pid, comp)
+        for wire in page.get("wires") or []:
+            if isinstance(wire, dict):
+                wires[(pid, wire.get("id"))] = wire
+    return comps, wires
+
+
+def _pins(comp):
+    return sorted((tuple(p.get(k) for k in PIN_FIELDS) for p in comp.get("pins") or [] if isinstance(p, dict)),
+                  key=json.dumps)
+
+
+def _digest(text):
+    import hashlib
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _sources(before, after):
+    if before is None and after is None:
+        return {"state": "not_supplied"}
+    if before is None or after is None:
+        return {"state": "incomplete", "reason": "supply both original sources"}
+    a, b = _digest(before), _digest(after)
+    return {"state": "unchanged" if a == b else "changed", "sha256Before": a, "sha256After": b}
+
+
+def _raw(dump):
+    return dump.get("raw") if isinstance(dump, dict) and isinstance(dump.get("raw"), dict) else dump
+
+
+def _pcb(before, after):
+    import diagnostics
+    if before is None and after is None:
+        return {"state": "not_supplied"}
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        return {"state": "incomplete", "reason": "supply both PCB dumps"}
+    try:
+        if "raw" in before and "raw" in after:
+            result = diagnostics.compare(before, after)
+            gaps = [g for g in result["incomplete"] if g != "teardrops"]
+            if result["changed"]:
+                state = "changed"
+            elif gaps:
+                state = "incomplete"
+            else:
+                state = "unchanged"  # DRC findings alone do not change the dump
+            out = {"state": state, "method": "diagnostics.compare", "changed": [list(c) for c in result["changed"]],
+                   "incompleteSections": result["incomplete"]}
+            if "teardrops" in result["incomplete"]:
+                out["note"] = "teardrops unknown (not enumerable)"
+            return out
+        (a, ca), (b, cb) = diagnostics.sections(before), diagnostics.sections(after)
+        gaps = sorted({k for c in (ca, cb) for k, v in c.items() if v["state"] != "complete" and k != "teardrops"})
+        ga, gb = diagnostics.geometry(a), diagnostics.geometry(b)
+    except (ValueError, KeyError, TypeError) as exc:
+        return {"state": "incomplete", "reason": str(exc)}
+    changed = sorted((list(k) for k in ga.keys() | gb.keys() if ga.get(k) != gb.get(k)), key=json.dumps)
+    state = "changed" if changed else "incomplete" if gaps else "unchanged"
+    teardrops = "teardrops unknown (not enumerable)" if any(c["teardrops"]["state"] != "complete" for c in (ca, cb)) else None
+    return {"state": state, "method": "geometry", "changed": changed, "incompleteSections": gaps,
+            **({"note": teardrops} if teardrops else {})}
+
+
+def _models(dump):
+    rows = {}
+    for comp in (_raw(dump) or {}).get("components") or []:
+        if isinstance(comp, dict) and comp.get("PrimitiveId"):
+            fields = {k: v for k, v in comp.items() if k != "pads" and any(t in k.lower() for t in MODEL_KEY)}
+            if fields:
+                rows[comp["PrimitiveId"]] = fields
+    return rows
 
 
 def verify_binding(before, after, plan, pcb_before=None, pcb_after=None, sources_before=None,
                    sources_after=None) -> dict:
-    raise NotImplementedError("footprints.verify_binding")
-
-
-def request_from_footprint_bind(args) -> dict:
-    raise NotImplementedError("footprints.request_from_footprint_bind")
-
-
-def prepare_footprint_bind(rpc, request: dict) -> dict:
-    raise NotImplementedError("footprints.prepare_footprint_bind")
-
-
-def build_footprint_bind(state: dict, request: dict) -> dict:
-    raise NotImplementedError("footprints.build_footprint_bind")
-
-
-def interpret_footprint_bind(plan: dict, rows: list, verification: dict) -> dict:
-    raise NotImplementedError("footprints.interpret_footprint_bind")
+    """Offline check of a footprint binding from two project snapshots, matched by component ID."""
+    steps = {s["id"]: s for s in (plan or {}).get("steps") or []
+             if isinstance(s, dict) and s.get("op") == "component.modify" and "footprint" in (s.get("set") or {})}
+    if not steps:
+        raise ValueError("plan has no footprint binding steps")
+    (a, wa), (b, wb) = _index(before), _index(after)
+    issues, unknown, reassigned = [], [], []
+    for label, snap in (("before", before), ("after", after)):
+        if (snap or {}).get("coverage") != "complete":
+            unknown.append(f"{label} snapshot coverage not complete")
+    if set(a) != set(b):
+        issues.append("component IDs differ: added " + ", ".join(sorted(map(str, set(b) - set(a))))
+                      + "; removed " + ", ".join(sorted(map(str, set(a) - set(b)))))
+    for cid in steps:
+        if cid not in a or cid not in b:
+            issues.append(f"bound component {cid} missing from a snapshot")
+    only_footprint = not issues
+    pins_changed, pins_unknown = [], False
+    for cid in sorted(set(a) & set(b), key=str):
+        (pa, ca), (pb, cb) = a[cid], b[cid]
+        skip = {"pins"} | ({"footprint", "footprintLibrary"} if cid in steps else set())
+        if pa != pb or {k: v for k, v in ca.items() if k not in skip} != {k: v for k, v in cb.items() if k not in skip}:
+            only_footprint = False
+            issues.append(f"component {cid} changed outside the footprint binding")
+        if cid in steps:
+            target = steps[cid]["set"]["footprint"]
+            accept = steps[cid].get("acceptReassignedFootprint")
+            if cb.get("footprintLibrary") != target["libraryUuid"]:
+                only_footprint = False
+                issues.append(f"component {cid} footprint library not as planned")
+            elif cb.get("footprint") != target["uuid"]:
+                if isinstance(accept, dict) and cb.get("footprint") and cb.get("footprint") != ca.get("footprint"):
+                    reassigned.append({"componentId": cid, "from": target["uuid"], "to": cb["footprint"]})
+                else:
+                    only_footprint = False
+                    issues.append(f"component {cid} footprint not as planned")
+        pa_pins, pb_pins = _pins(ca), _pins(cb)
+        if pa_pins != pb_pins:
+            pins_changed.append(cid)
+        elif any(p[-1] == "unknown" for p in pa_pins + pb_pins):
+            pins_unknown = True
+    pins = "changed" if pins_changed else "unknown" if pins_unknown else "unchanged"
+    wires = "unchanged" if wa == wb else "changed"
+    if pins_changed:
+        issues.append("pins changed on " + ", ".join(map(str, pins_changed)))
+    if wires == "changed":
+        issues.append("wires changed")
+    sources = _sources(sources_before, sources_after)
+    pcb = _pcb(pcb_before, pcb_after)
+    if pcb["state"] == "unchanged":
+        model = {"state": "unchanged", "basis": "PCB dump unchanged"}
+    else:
+        ma, mb = _models(pcb_before), _models(pcb_after)
+        model = ({"state": "unknown", "reason": "no 3D model fields in the PCB dumps"} if not (ma or mb) else
+                 {"state": "unchanged" if ma == mb else "changed", "basis": "PCB component model fields"})
+    states = [sources["state"], pcb["state"], model["state"], pins, wires]
+    if not only_footprint or "changed" in states:
+        outcome = "failed"
+    elif unknown or any(s != "unchanged" for s in states):
+        outcome = "incomplete"
+    else:
+        outcome = "verified"
+    return {"outcome": outcome,
+            "schematic": {"onlyFootprintChanged": only_footprint, "pins": pins, "wires": wires,
+                          "reassigned": reassigned},
+            "originalSources": sources, "pcb": pcb, "model3d": model, "issues": issues, "unknown": unknown}
