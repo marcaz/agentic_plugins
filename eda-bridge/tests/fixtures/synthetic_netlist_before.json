@@ -1,0 +1,51 @@
+{
+  "version": "2.0.0",
+  "projectId": "synthetic-project",
+  "components": {
+    "UID-A": {
+      "props": {"Designator": "U1", "Unique ID": "UID-A", "Device": "dev-u", "Footprint": "fp-u",
+                "3D Model": "model-u", "3D Model Transform": "1,1,1,0,0,0,0,0,0",
+                "Supplier": "ExampleSupplier", "Supplier Part": "C100", "Manufacturer Part": "EX-U"},
+      "altLibs": {"devices": [], "footprints": []},
+      "pinInfoMap": {
+        "1": {"name": "VIN", "number": "1", "net": "PWR", "pinClass": "", "pinDifferentialPairClass": "", "props": {"Pin Number": "1"}},
+        "2": {"name": "OUT", "number": "2", "net": "$1N5", "pinClass": "", "pinDifferentialPairClass": "", "props": {"Pin Number": "2"}}
+      }
+    },
+    "UID-B": {
+      "props": {"Designator": "C1", "Unique ID": "UID-B", "Device": "dev-c", "Footprint": "fp-c",
+                "3D Model": "model-c", "3D Model Transform": "1,1,1,0,0,0,0,0,0",
+                "Supplier": "ExampleSupplier", "Supplier Part": "C200", "Manufacturer Part": "EX-C"},
+      "altLibs": {"devices": [], "footprints": []},
+      "pinInfoMap": {
+        "1": {"name": "1", "number": "1", "net": "PWR", "pinClass": "", "pinDifferentialPairClass": "", "props": {"Pin Number": "1"}},
+        "2": {"name": "2", "number": "2", "net": "GND", "pinClass": "", "pinDifferentialPairClass": "", "props": {"Pin Number": "2"}}
+      }
+    },
+    "UID-C": {
+      "props": {"Designator": "R1", "Unique ID": "UID-C", "Device": "dev-r", "Footprint": "fp-r",
+                "3D Model": "model-r", "3D Model Transform": "1,1,1,0,0,0,0,0,0",
+                "Supplier": "ExampleSupplier", "Supplier Part": "C300", "Manufacturer Part": "EX-R"},
+      "altLibs": {"devices": [], "footprints": []},
+      "pinInfoMap": {
+        "1": {"name": "1", "number": "1", "net": "$1N5", "pinClass": "", "pinDifferentialPairClass": "", "props": {"Pin Number": "1"}},
+        "2": {"name": "2", "number": "2", "net": "GND", "pinClass": "", "pinDifferentialPairClass": "", "props": {"Pin Number": "2"}}
+      }
+    }
+  },
+  "designRule": {
+    "trackPhysics": {
+      "thin": {"name": "thin", "isDefault": true, "unit": "mm", "strokeValue": {"common": {"width": 0.25}}},
+      "heavy": {"name": "heavy", "isDefault": false, "unit": "mm", "strokeValue": {"common": {"width": 1.0}}}
+    },
+    "netRule": {
+      "PWR": {"net": "PWR", "ruleMap": {"TrackPhysics": "heavy"}},
+      "GND": {"net": "GND", "ruleMap": {"TrackPhysics": ""}},
+      "$1N5": {"net": "$1N5", "ruleMap": {"TrackPhysics": ""}}
+    }
+  },
+  "differentialPair": {},
+  "netClass": {},
+  "equalLengthNetGroup": {},
+  "differentialPairGroups": {}
+}
