@@ -113,5 +113,159 @@ class TextReplace(unittest.TestCase):
         self.assertEqual(plain["unicodePreserved"], "not_applicable")
 
 
+def nc_request(**over):
+    return dict({"designator": "U1", "pin": "2", "flagId": "u1p2", "line": [10, 10, 50, 10, 50, 0], "net": None},
+                **over)
+
+
+class NoConnectToWire(unittest.TestCase):
+    def build(self, s=None, **over):
+        request = sch_edit.prepare_nc_wire(None, nc_request(**over))
+        built = sch_edit.build_nc_wire(s or state(), request)
+        sheet_edit.validate_steps(built["steps"])
+        return built
+
+    def refuse(self, why, s=None, **over):
+        with self.assertRaisesRegex(ValueError, why):
+            self.build(s, **over)
+
+    def test_nc_wire_one_plan_two_steps(self):
+        built = self.build()
+        flag, wire = built["steps"]
+        self.assertEqual(flag, {"op": "pin.noConnect", "id": "u1p2", "component": "u1", "ref": "U1", "number": "2",
+                                "before": state()["pinRows"]["u1"][1], "set": {"noConnected": False}})
+        self.assertEqual(wire, {"op": "wire.create", "line": [10, 10, 50, 10, 50, 0], "net": None,
+                                "allowContacts": [[50, 0]]})
+        # The flagged pin must join the target: the lowest netted pin on the target wire.
+        self.assertEqual(built["expect"], {"pins": {'["U1","2"]': {"sameAs": '["R1","1"]'}}, "groups": [],
+                                           "unchanged": "all-other"})
+        review = built["review"]
+        self.assertEqual((review["flagId"], review["pin"], review["target"]["point"]), ("u1p2", "2", [50, 0]))
+        self.assertEqual(review["target"]["wires"], ["w1"])
+        # Netted pin target (no wire at the end) and CLI floats normalised to the native integers.
+        args = argparse.Namespace(designator="U1", pin="2", flag_id="u1p2", line=[10.0, 10.0, 90.0, 10.0, 90.0, 0.5],
+                                  net=None)
+        request = sch_edit.prepare_nc_wire(None, sch_edit.request_from_nc_wire(args))
+        self.assertEqual(request["line"], [10, 10, 90, 10, 90, 0.5])
+        self.assertEqual(sch_edit.prepare_nc_wire(None, request), request)  # idempotent for regeneration
+        s = state()
+        s["pinRows"]["r1"][1].update(X=130, Y=10)
+        s["pins"]['["R1","2"]'] = "VREF"
+        built = self.build(s, line=[10, 10, 130, 10])
+        self.assertEqual(built["expect"]["pins"], {'["U1","2"]': {"sameAs": '["R1","2"]'}})
+        self.assertEqual(built["review"]["target"]["terminals"], ['["R1","2"]'])
+        # A name for an unnamed target must be new; a named target keeps its own name.
+        self.assertEqual(self.build(net="NEW")["steps"][1]["net"], "NEW")
+        s = state()
+        s["pins"]['["R1","2"]'] = "GND"
+        self.refuse("already exists elsewhere", s, net="GND")
+        s = state()
+        s["wires"]["w1"]["Net"] = "SIG"
+        self.assertEqual(self.build(s, net="SIG")["steps"][1]["net"], "SIG")
+        self.refuse("conflicts", s, net="VREF")
+
+    def test_nc_wire_rejects_stale_or_missing_flag(self):
+        self.refuse("stale or missing flag", flagId="u1p9")
+        s = state()
+        s["pinRows"]["u1"][1]["NoConnected"] = False
+        self.refuse("stale or missing flag", s)
+        self.refuse("pin row missing", pin="9")
+        s = state()
+        s["components"]["u9"] = dict(s["components"]["u1"], PrimitiveId="u9")
+        s["pinRows"]["u9"] = []
+        self.refuse("not unique", s)
+        self.refuse("not unique", designator="U7")
+
+    def test_nc_wire_rejects_unknown_nc_state(self):
+        for value in (None, "true", 1, ...):
+            s = state()
+            if value is ...:
+                del s["pinRows"]["u1"][1]["NoConnected"]
+            else:
+                s["pinRows"]["u1"][1]["NoConnected"] = value
+            s["coverage"]["nc"] = "partial"
+            with self.assertRaisesRegex(ValueError, 'stale or missing flag.*"unknown"', msg=repr(value)):
+                self.build(s)
+        s = state()
+        s["coverage"]["pinRows"] = "partial"
+        self.refuse("pin rows incomplete", s)
+
+    def test_nc_wire_rejects_mismatched_pin(self):
+        self.refuse("mismatched pin", line=[10, 20, 50, 20, 50, 0])
+        self.refuse("mismatched pin", line=[50, 10, 10, 10])
+        self.refuse("non-orthogonal", line=[10, 10, 50, 0])
+        self.refuse("non-orthogonal", line=[10, 10, 10, 10, 50, 10, 50, 0])
+
+    def test_nc_wire_rejects_dangling_target(self):
+        self.refuse("dangling target", line=[10, 10, 60, 10])               # empty space
+        self.refuse("dangling target", line=[10, 10, 30, 10, 30, 0])        # inside a wire segment
+        self.refuse("dangling target", line=[10, 10, 110, 10, 110, 0])      # pin without a net
+        s = state()
+        s["wires"]["w2"] = {"PrimitiveId": "w2", "Net": "", "Line": [200, 0, 240, 0]}
+        self.refuse("reaches no netted pin", s, line=[10, 10, 200, 10, 200, 0])  # wire reaching no pin or net
+
+    def test_nc_wire_rejects_unintended_contact(self):
+        self.refuse("unintended contact", line=[10, 10, 10, -10, 50, -10, 50, 0])  # passes pin U1.1 at (10,0)
+        s = state()
+        s["wires"]["w2"] = {"PrimitiveId": "w2", "Net": "", "Line": [50, 10, 70, 10]}
+        self.refuse("unintended contact", s)                                # vertex on another wire
+        s = state()
+        s["wires"]["w2"] = {"PrimitiveId": "w2", "Net": "", "Line": [30, 10, 30, 30]}
+        self.refuse("unintended contact", s)                                # wire end on the path
+        self.refuse("unintended contact", line=[10, 10, 40, 10, 20, 10, 20, 0, 50, 0])  # doubles back
+        s = state()
+        s["components"]["f1"] = {"PrimitiveId": "f1", "ComponentType": "netflag", "Net": "GND", "X": 30, "Y": 10}
+        self.refuse("unintended contact", s)                                # net flag on the path
+        # An interior crossing is allowed and recorded for review.
+        s = state()
+        s["wires"]["w2"] = {"PrimitiveId": "w2", "Net": "", "Line": [30, 5, 30, 15]}
+        self.assertEqual(self.build(s)["review"]["crossingsWithoutJunction"], [[30, 10]])
+
+    def test_nc_wire_partial_completion_reports_recovery(self):
+        plan = {"request": nc_request()}
+        row = lambda i, op, status, **kw: dict({"index": i, "op": op, "id": None, "status": status}, **kw)
+        cases = [
+            (["completed", "completed"], "verified", "converted"),
+            (["completed", "unattempted"], "incomplete", "flag_removed_wire_failed"),
+            (["completed", "uncertain"], "incomplete", "uncertain"),
+            (["uncertain", "unattempted"], "incomplete", "uncertain"),
+            (["unattempted", "unattempted"], "not_run", "unchanged"),
+            (["completed", "completed"], "failed", "uncertain"),
+        ]
+        for (flag, wire), verdict, expected in cases:
+            rows = [row(0, "pin.noConnect", flag), row(1, "wire.create", wire)]
+            if wire == "unattempted" and flag == "completed":
+                rows[1]["error"] = "unintended contact at 50,0 with wire w1"
+            item = sch_edit.interpret_nc_wire(plan, rows, {"state": verdict})
+            self.assertEqual((item["flagRemoval"], item["wiring"], item["state"]), (flag, wire, expected))
+            if expected == "converted":
+                self.assertNotIn("recovery", item)
+            else:
+                self.assertEqual(item["recovery"][0], "Do not retry automatically.")
+                self.assertIn("CHECKFLOATPIN", item["recovery"][1])
+        item = sch_edit.interpret_nc_wire(plan, [row(0, "pin.noConnect", "completed"),
+                                                 row(1, "wire.create", "unattempted", error="boom")], {})
+        self.assertEqual(item["errors"], {"wiring": "boom"})
+
+    def test_other_flagged_pins_untouched(self):
+        built = self.build()
+        self.assertEqual(built["review"]["otherFlaggedPinsUntouched"], ["u1p3"])
+        # Only the planned pin is targeted; every other row is guarded by the all-other expectation.
+        self.assertEqual([s.get("id") for s in built["steps"]], ["u1p2", None])
+        self.assertEqual(built["expect"]["unchanged"], "all-other")
+        after = copy.deepcopy(state())
+        after["pinRows"]["u1"][1]["NoConnected"] = False
+        after["pinRows"]["u1"][2]["NoConnected"] = False  # an unplanned flag removal
+        after["wires"]["wire1"] = {"PrimitiveId": "wire1", "Net": "", "Line": [10, 10, 50, 10, 50, 10, 50, 0]}
+        after["pins"]['["U1","2"]'] = "$1N1"
+        plan = {"edit": "nc-wire", "steps": built["steps"], "expect": built["expect"], "expected": state()["context"],
+                "baseline": {k: state()[k] for k in sheet_edit.BASELINE}}
+        verdict = sheet_edit.verify_state(plan, after)
+        self.assertEqual(verdict["state"], "failed")
+        self.assertIn("other pins of u1 changed", verdict["issues"])
+        after["pinRows"]["u1"][2]["NoConnected"] = True
+        self.assertEqual(sheet_edit.verify_state(plan, after)["state"], "verified")
+
+
 if __name__ == "__main__":
     unittest.main()
