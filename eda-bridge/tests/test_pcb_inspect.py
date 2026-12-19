@@ -140,5 +140,78 @@ class Sync(unittest.TestCase):
         self.assertEqual(other["synchronized"], "unknown")
 
 
+def board(teardrops="unknown"):
+    raw = {k: [] for k in ("lines", "arcs", "vias", "pours", "fills", "freePads", "nets", "components")}
+    raw["lines"] = [{"PrimitiveId": "t1", "Net": "SIG", "StartX": 0, "StartY": 0, "EndX": 10, "EndY": 0, "Layer": 1}]
+    raw["coverage"] = {k: {"state": "complete"} for k in raw}
+    raw["teardrops"] = []
+    raw["coverage"]["teardrops"] = {"state": teardrops, "reason": "no verified typed enumeration"}
+    return raw
+
+
+def finding(*objs):
+    row = {"errorType": "clearance", "objs": [o for o, _ in objs]}
+    for i, (_, role) in enumerate(objs, 1):
+        row[f"obj{i}"] = {"typeName": role}
+    return row
+
+
+class Copper(unittest.TestCase):
+    def test_unknown_teardrops_make_copper_incomplete(self):
+        import diagnostics
+        import stale_nets
+        from eda_client import live_model
+        for raw in (None, board(), {k: v for k, v in board().items() if k != "teardrops"}):
+            result = p.copper_verification(raw, {"outcome": "clean", "findings": []})
+            self.assertEqual(result["overall"], "incomplete")
+            self.assertEqual(result["drcOutcome"], "clean")
+            self.assertEqual(result["teardrops"]["state"], "unknown")
+            self.assertEqual(result["teardrops"]["manualInspection"], "pending")
+            self.assertTrue(any("teardrop" in r for r in result["reasons"]))
+        self.assertEqual(p.copper_verification(board(), {"outcome": "clean"})["regions"]["state"], "complete")
+        # Only complete teardrop coverage (not available in the current API) could give a clean verdict.
+        known = p.copper_verification(board("complete"), {"outcome": "clean", "findings": []})
+        self.assertEqual((known["overall"], known["teardrops"]["state"]), ("clean", "complete"))
+        partial = board("complete")
+        partial["coverage"]["fills"] = {"state": "partial"}
+        self.assertEqual(p.copper_verification(partial, {"outcome": "violations"})["overall"], "incomplete")
+        self.assertEqual(p.copper_verification(board("complete"), {"outcome": "incomplete"})["overall"], "incomplete")
+        # The same unknown coverage keeps snapshot comparison and stale-net reports incomplete.
+        shot = {"raw": dict(board(), context={"project": "proj", "pcb": "pcb1"}), "timestamp": 1,
+                "context": {"project": "proj", "pcb": "pcb1"}, "rules": {"r": 1}, "netlist": "N",
+                "drc": {"outcome": "clean", "findings": []}}
+        compared = diagnostics.compare(shot, dict(shot, timestamp=2))
+        self.assertEqual(compared["outcome"], "incomplete")
+        self.assertIn("teardrops", compared["incomplete"])
+        report = stale_nets.find_stale(live_model(board()), {})
+        self.assertIn("teardrops", report["incomplete"])
+
+    def test_teardrop_and_region_classified_separately(self):
+        regions = [{"primitiveId": "r1", "type": "Region", "net": "A"}, {"primitiveId": "r2", "type": "Region", "net": "A"}]
+        findings = [finding(("r1", "TearDrop"), ("x1", "Track")), finding(("r2", "Region"), ("x2", "Track"))]
+        rows = p.classify_regions(regions, findings)
+        self.assertEqual([(r["id"], r["class"], r["evidence"]) for r in rows],
+                         [("r1", "teardrop", "DRC teardrop"), ("r2", "region", "DRC region")])
+        self.assertTrue(all("manualInspection" not in r for r in rows))
+        history = {"teardrops": [{"id": "r1", "refs": ["x1"]}]}
+        self.assertEqual(p.classify_regions(regions[:1], findings, history)[0]["evidence"],
+                         "DRC teardrop + historical teardrop")
+        result = p.copper_verification(None, {"outcome": "violations", "findings": findings})
+        self.assertEqual(result["drcTeardropFindings"], 1)
+
+    def test_unverifiable_region_unknown(self):
+        regions = [{"primitiveId": "r1", "type": "Region"}, {"primitiveId": "r2", "type": "Region"},
+                   {"primitiveId": "r3", "type": "Region"}, {"type": "Region"}]
+        findings = [finding(("r2", "TearDrop"), ("r2", "Region")), finding(("x9", "TearDrop"), ("r1", "Track"))]
+        history = {"teardrops": [{"id": "r3", "refs": []}]}
+        rows = p.classify_regions(regions, findings, history)
+        self.assertEqual([r["class"] for r in rows], ["unknown"] * 4)
+        self.assertEqual([r["evidence"] for r in rows], ["none", "conflicting DRC roles",
+                                                         "historical teardrop only, live confirmation pending",
+                                                         "missing primitive ID"])
+        self.assertTrue(all(r["manualInspection"] == "pending" for r in rows))
+        self.assertEqual(p.classify_regions([], findings), [])
+
+
 if __name__ == "__main__":
     unittest.main()

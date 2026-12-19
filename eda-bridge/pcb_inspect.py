@@ -223,12 +223,103 @@ def sync_status(schematic_netlist: str | None, pcb_read: dict, dump: dict | None
 
 
 # ---------------- EB-008: copper and teardrop coverage ----------------
+COPPER = ("lines", "arcs", "vias", "pours", "fills", "components", "freePads", "nets")
+GENERIC_REGION_ROLES = ("region",)
+
+
+def _roles(rid, findings):
+    """DRC object roles (typeName) the native checker gave to this exact primitive ID."""
+    roles = set()
+    for finding in findings or []:
+        if not isinstance(finding, dict):
+            continue
+        for i, oid in enumerate(finding.get("objs") or [], 1):
+            role = (finding.get(f"obj{i}") or {}).get("typeName") if isinstance(finding.get(f"obj{i}"), dict) else None
+            if oid == rid and isinstance(role, str) and role:
+                roles.add(role)
+    return roles
+
+
+def _is_teardrop(role):
+    return role.lower().replace(" ", "").replace("_", "") == "teardrop"
+
+
 def classify_regions(regions: list, drc_findings: list, historical: dict | None = None) -> list:
-    return [{"id": r.get("primitiveId") or r.get("PrimitiveId"), "class": "unknown", "evidence": "none"}
-            for r in regions]
+    """Teardrop vs generic Region, only when the editor identifies that exact primitive.
+
+    Evidence is the native DRC role of the primitive ID. A historical (backup) teardrop record alone needs
+    live confirmation and stays unknown; conflicting evidence is unknown. Unknown keeps manual inspection
+    pending.
+    """
+    past = {t.get("id") for t in (historical or {}).get("teardrops") or [] if isinstance(t, dict)}
+    out = []
+    for region in regions or []:
+        rid = (region.get("primitiveId") or region.get("PrimitiveId")) if isinstance(region, dict) else None
+        roles = _roles(rid, drc_findings) if rid else set()
+        teardrop = {r for r in roles if _is_teardrop(r)}
+        generic = {r for r in roles if r.lower() in GENERIC_REGION_ROLES}
+        if not rid:
+            row = {"class": "unknown", "evidence": "missing primitive ID"}
+        elif teardrop and generic:
+            row = {"class": "unknown", "evidence": "conflicting DRC roles"}
+        elif teardrop:
+            row = {"class": "teardrop", "evidence": "DRC teardrop" + (" + historical teardrop" if rid in past else "")}
+        elif generic and rid in past:
+            row = {"class": "unknown", "evidence": "DRC region conflicts with historical teardrop"}
+        elif generic:
+            row = {"class": "region", "evidence": "DRC region"}
+        elif rid in past:
+            row = {"class": "unknown", "evidence": "historical teardrop only, live confirmation pending"}
+        else:
+            row = {"class": "unknown", "evidence": "none"}
+        row = dict({"id": rid}, **row)
+        if isinstance(region, dict) and "net" in region:
+            row["net"] = region["net"]
+        if row["class"] == "unknown":
+            row["manualInspection"] = "pending"
+        out.append(row)
+    return out
 
 
 def copper_verification(raw: dict | None, drc: dict) -> dict:
-    return {"overall": "incomplete", "drcOutcome": drc.get("outcome"),
-            "teardrops": {"state": "unknown", "manualInspection": "pending"},
-            "regions": {"state": "unknown"}, "reasons": ["teardrop coverage unknown"]}
+    """Copper verification verdict beside the native DRC verdict.
+
+    overall is "incomplete" whenever any section is not complete; teardrop coverage is unknown in the
+    current editor API, so overall stays incomplete and manual inspection stays pending.
+    """
+    from diagnostics import sections
+    drc = drc if isinstance(drc, dict) else {}
+    outcome = drc.get("outcome")
+    reasons = [] if outcome in ("clean", "violations") else [f"DRC verdict {outcome}"]
+    teardrop_findings = sum(1 for f in drc.get("findings") or [] if isinstance(f, dict) and any(
+        _is_teardrop((f.get(f"obj{i}") or {}).get("typeName") or "")
+        for i in range(1, len(f.get("objs") or []) + 1) if isinstance(f.get(f"obj{i}"), dict)))
+    result = {"drcOutcome": outcome, "teardrops": {"state": "unknown", "manualInspection": "pending"},
+              "regions": {"state": "unknown"}, "sections": None, "drcTeardropFindings": teardrop_findings}
+    if not isinstance(raw, dict):
+        result["teardrops"]["reason"] = "no PCB dump read"
+        result["regions"]["reason"] = "no PCB dump read"
+        reasons.append("teardrop coverage unknown")
+    else:
+        data, coverage = sections(raw)
+        meta = coverage["teardrops"]
+        declared = (raw.get("coverage") or {}).get("teardrops") if isinstance(raw.get("coverage"), dict) else None
+        if not (isinstance(declared, dict) and declared.get("state") == "complete"):
+            # Teardrops are complete only when the dump declares it; an empty list alone proves nothing.
+            meta = {"state": "unknown", "reason": (declared or {}).get("reason") if isinstance(declared, dict)
+                    else "teardrop coverage not declared"} if meta["state"] == "complete" else meta
+        if meta["state"] == "complete":
+            result["teardrops"] = {"state": "complete", "count": len(data["teardrops"]), "manualInspection": "not_required"}
+        else:
+            result["teardrops"] = {"state": meta["state"], "manualInspection": "pending"}
+            if meta.get("reason"):
+                result["teardrops"]["reason"] = meta["reason"]
+            reasons.append(f"teardrop coverage {meta['state']}")
+        states = [coverage[k]["state"] for k in ("pours", "fills")]
+        result["regions"] = {"state": "complete" if all(s == "complete" for s in states) else
+                             "unknown" if "unknown" in states else "partial"}
+        result["sections"] = {k: coverage[k]["state"] for k in COPPER}
+        reasons.extend(f"{k} coverage {v}" for k, v in result["sections"].items() if v != "complete")
+    result["reasons"] = reasons
+    result["overall"] = "incomplete" if reasons else outcome
+    return dict({"overall": result.pop("overall")}, **result)
