@@ -124,6 +124,15 @@ class Transport(unittest.TestCase):
     def test_package(self):
         self.exercise(3)
 
+    def test_build_is_byte_identical(self):
+        import build_eext
+        with tempfile.TemporaryDirectory() as temp, patch("builtins.print"):
+            first, second = Path(temp, "a.eext"), Path(temp, "b.eext")
+            build_eext.main(str(first))
+            build_eext.main(str(second))
+            self.assertEqual(first.read_bytes(), second.read_bytes())
+            self.assertEqual(first.read_bytes(), Path("fc_eda_bridge.eext").read_bytes())
+
     def exercise(self, doc_type):
         with zipfile.ZipFile("fc_eda_bridge.eext") as package:
             source = package.read("dist/index.js")

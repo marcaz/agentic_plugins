@@ -171,10 +171,10 @@ class NoConnectToWire(unittest.TestCase):
         self.refuse("stale or missing flag", s)
         self.refuse("pin row missing", pin="9")
         s = state()
-        s["components"]["u9"] = dict(s["components"]["u1"], PrimitiveId="u9")
-        s["pinRows"]["u9"] = []
+        s["components"]["u2"] = dict(s["components"]["u1"], PrimitiveId="u2")
+        s["pinRows"]["u2"] = []
         self.refuse("not unique", s)
-        self.refuse("not unique", designator="U7")
+        self.refuse("not unique", designator="U8")
 
     def test_nc_wire_rejects_unknown_nc_state(self):
         for value in (None, "true", 1, ...):

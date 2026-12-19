@@ -14,7 +14,7 @@ This candidate combines the project, routing, engineering, layout and transfer s
 
 Run on Windows with Python 3.12.10 and Node 24.19.0 from the plugin directory after `python -B build_eext.py`:
 
-- `python -B -m unittest discover -s tests`: 202 tests passed, 3 skipped (opt-in private-fixture tests, enabled by `EDA_BRIDGE_PRIVATE_FIXTURES`).
+- `python -B -m unittest discover -s tests`: 227 tests ran, 224 passed, 3 skipped (opt-in private-fixture tests, enabled by `EDA_BRIDGE_PRIVATE_FIXTURES`).
 - `node --test tests/extension.test.js`: 47 tests passed against the simulated editor, including the `tests/ext_*.test.js` files it loads.
 
 Offline coverage uses synthetic fixtures for every rc.6 item: NC tri-state pin reads, text capture and replacement, NC-to-wire, wire split, device replacement planning, board inventory, scoped PCB reads with timeouts and prompt stops, bounded PCB netlist and labelled sync fallback, footprint resolution and layer coverage, clone preview and binding verification, copper `overall` with unknown teardrops, netlist-level project diff, recovery ZIP checks, stale handshake detection and supplier ERC explanations. The extension archive keeps UUID `fcedabridge000000000000000000001` and matches the manifest and JavaScript byte for byte.
