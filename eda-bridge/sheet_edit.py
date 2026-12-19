@@ -172,15 +172,34 @@ def regenerate(rpc, plan):
 
 
 # ---------------- independent Python readback ----------------
-def _segments(line):
-    """Undirected segments of a flat polyline or a list of native flat pairs groups."""
-    paths = line if line and isinstance(line[0], list) else [line]
+def _segments(line, observed=False):
+    """Undirected segments of a wire Line, mirroring the extension's segments(line, observed).
+
+    A planned Line (step ``line``/``set.line``) is one continuous polyline. A native readback
+    (``observed``) that is a flat array of 4k numbers with no zero-length pair lists independent
+    endpoint pairs; no edge is invented between consecutive pairs. Nested native groups are
+    polylines; zero-length native pairs are skipped and a point-only group occupies its point."""
+    if not isinstance(line, list) or not line:
+        raise ValueError("invalid wire path")
+    paths = line if isinstance(line[0], list) else [line]
     result = []
     for path in paths:
-        for i in range(2, len(path), 2):
+        if (not isinstance(path, list) or len(path) < 4 or len(path) % 2
+                or not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in path)):
+            raise ValueError("invalid wire path")
+        start = len(result)
+        packed = (observed and path is line and len(path) % 4 == 0
+                  and not any(path[i] == path[i + 2] and path[i + 1] == path[i + 3] for i in range(0, len(path), 4)))
+        for i in range(2, len(path), 4 if packed else 2):
             a, b = tuple(path[i - 2:i]), tuple(path[i:i + 2])
-            if a != b:
-                result.append(tuple(sorted((a, b))))
+            if observed and a == b:
+                continue
+            if (a[0] == b[0]) == (a[1] == b[1]):
+                raise ValueError("use nonzero orthogonal segments")
+            result.append(tuple(sorted((a, b))))
+        if observed and len(result) == start:
+            point = tuple(path[:2])
+            result.append((point, point))
     return result
 
 
@@ -268,18 +287,23 @@ def verify_state(plan, after):
     # Wire geometry: untouched wires identical; segment multiset equals the planned result.
     expected = []
     for key, wire in base["wires"].items():
-        if key not in touched["wires"]:
-            if after["wires"].get(key) != wire:
-                issues.append("unplanned change in wires " + key)
-            expected.extend(_segments(wire.get("Line") or []))
-    for step in steps:
-        if step["op"] == "wire.modify":
-            expected.extend(_segments(step["set"]["line"]))
-        elif step["op"] == "wire.create":
-            expected.extend(_segments(step["line"]))
-    actual = [s for wire in after["wires"].values() for s in _segments(wire.get("Line") or [])]
-    if _multiset(expected) != _multiset(actual):
-        issues.append("wire segments differ from the plan")
+        if key not in touched["wires"] and after["wires"].get(key) != wire:
+            issues.append("unplanned change in wires " + key)
+    try:
+        for key, wire in base["wires"].items():
+            if key not in touched["wires"]:
+                expected.extend(_segments(wire.get("Line"), True))
+        for step in steps:
+            if step["op"] == "wire.modify":
+                expected.extend(_segments(step["set"]["line"]))
+            elif step["op"] == "wire.create":
+                expected.extend(_segments(step["line"]))
+        actual = [s for wire in after["wires"].values() for s in _segments(wire.get("Line"), True)]
+    except ValueError as exc:
+        unknown.append("wire geometry unreadable: " + str(exc))
+    else:
+        if _multiset(expected) != _multiset(actual):
+            issues.append("wire segments differ from the plan")
     # Connectivity expectations and untouched pin partitions.
     pins, expect = after["pins"], plan["expect"]
     mentioned = set()
@@ -332,6 +356,9 @@ def outcome(rows, verifications):
     return "incomplete"
 
 
+ROW_FACTS = ("error", "primitiveId", "crossings", "reassigned", "unverified")
+
+
 def _rows(reply, steps):
     rows = reply.get("rows") if isinstance(reply, dict) else None
     if (not isinstance(rows, list) or len(rows) != len(steps) or any(
@@ -342,7 +369,9 @@ def _rows(reply, steps):
     result = []
     for index, (row, step) in enumerate(zip(rows, steps)):
         entry = {"index": index, "op": step["op"], "id": row.get("id", step.get("id")), "status": row["status"]}
-        for key in ("error", "reassigned"):
+        # Editor facts the item interpreters and reviewers rely on: created primitive IDs, crossings
+        # without a junction, reassigned footprint IDs and preserved fields the plan did not capture.
+        for key in ROW_FACTS:
             if key in row:
                 entry[key] = row[key]
         result.append(entry)
