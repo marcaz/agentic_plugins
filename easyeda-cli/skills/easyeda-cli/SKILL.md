@@ -23,8 +23,11 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/eda.mjs" <command> [options]
 - The wrapper always uses `invoke --code-file` (long inline code fails with ENAMETOOLONG and no JSON).
 - `--workdir DIR` (default: cwd) holds `.easyeda-cli/state.json` (the session id) and
   `.easyeda-cli/evidence/NNN-<step>.json` (every response). Use the board's own folder.
-- The MCP server `easyeda-pro` (tools `easyeda-pro.help`, `.discover`, `.call`) is the same CLI.
-  Use it only when Bash is unavailable (Claude Desktop chat), and apply the same contract by hand.
+- The MCP server `easyeda` offers the high-level board tools (`board_brief`, `explain_drc`, `propose_route`, ...) with short answers.
+  Prefer it for looking at or repairing a board, and in sessions without a shell on the user's PC. Same tools from Bash:
+  `node eda.mjs tool board_brief --args '{}'`. See the `repair-board` skill.
+- The MCP server `easyeda-pro` (tools `easyeda-pro.help`, `.discover`, `.call`) is the raw CLI.
+  Use it only when neither of the above can do it, and apply the same contract by hand.
 
 | Command | What it does |
 |---|---|
@@ -35,6 +38,7 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/eda.mjs" <command> [options]
 | `list` | Bundled snippets and what they do. |
 | `run <snippet\|file.js> --args '{json}' --step NAME [--timeout MS]` | Prelude + snippet as an invoke. |
 | `doc api --search X` / `--class-name C` / `--method-name M` | API lookup (Chinese text). |
+| `tool <name> --args '{json}'` | High-level board tools, same as the `easyeda` MCP server. |
 | `close` | Close a CLI session with `--destroy`. Refuses user sessions. |
 | `view text\|ascii\|svg\|png [--latest\|--from F] [--view place\|top\|bottom\|all\|ratlines\|drc] [--net N] [--region x0,y0,x1,y1] [--px 700]` | Local views of the newest `pcb-dump` evidence, no editor call. Files in `<workdir>/.easyeda-cli/views/`. `view --help`. |
 
@@ -90,6 +94,11 @@ Read [references/api-notes.md](references/api-notes.md) before working around an
 - A new project's default board appears late; `project-create` waits for it (never make a second board).
 - The order-URL APIs create real order data and run no DRC: only `order-url` with a chat yes.
 
+- A call that timed out keeps running and acts on the ACTIVE document. Read the board again before repeating a write or switching tabs.
+- Tracks that end on the middle of another track: draw the other track in two pieces first. The editor's own split is lost on reload.
+- DRC before a save and reopen is not proof for hand-made edits: use `save_and_verify`.
+
 ## Pipeline skills
 
 `new-board` (whole flow with checkpoints) → `schematic` → `pcb-layout` → `export-order`.
+`repair-board`: DRC errors, single nets or bad vias on a board that already exists.

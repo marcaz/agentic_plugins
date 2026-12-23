@@ -1,7 +1,8 @@
 // Autoroute the active board with the job API (ULTRA_FAST engine, as the editor docs recommend)
 // and poll until the job ends. Geometry is committed only when the state is "completed".
-// Give the CLI call a --timeout larger than waitMs. Re-run with existing: "remove" to re-route from scratch.
-// args: { pcbName?: string, waitMs?: number (default 240000), existing?: "keep"|"remove" (default "remove"),
+// Give the CLI call a --timeout larger than waitMs. Re-run with existing: "remove", confirmRemove: true to re-route from scratch.
+// args: { pcbName?: string, waitMs?: number (default 240000), existing?: "keep"|"remove" (default "keep";
+//           "remove" deletes ALL copper that is on the board and needs confirmRemove: true when there is any),
 //         classes?: [{ name: "PWR", nets: ["VBUS","+3V3","GND"], width: 20 (mil), priority?: 20 }],
 //         skipNets?: ["GND"] (e.g. leave GND to the pour),
 //         guardSkipped?: true | false | mm (default 0.15 mm: the SMD pads of skipNets get temporary no-wire keep-outs,
@@ -11,6 +12,8 @@
 //         preset?: "default" | "tidy" (fewer vias and zig-zags, corners cut, power nets first and wider; see TIDY below),
 //         powerWidth?: mil | null, signalWidth?: mil | null (tidy only: widths of the two catch-all classes added
 //           after the caller's classes; defaults 16 and 8; null = no width, the engine then uses the design rule),
+//         via?: "default" | "min" | [diameter, hole] mil (default: the default via of the board rules),
+//         boardRules?: false (do not send the board's design rules; the engine then picks the SMALLEST legal via by itself),
 //         engine?: object deep-merged last into the engineConfig (IPCB_AutoRouteEngineConfig; caller values win,
 //           arrays replace whole, null replaces the engine default), e.g. { cost: { via: 80 }, rounds: 3 } }
 // returns: { engineConfig (exactly what was sent, reuse it as `engine` to reproduce a run), preset, jobId, status,
@@ -87,7 +90,24 @@ return guarded(async () => {
     if (sw !== null) classes.push({ name: 'CLI_TIDY_SIG', nets: ['*'], width: sw });
     engineConfig.classes = classes;
   }
+  // Send the board's own rules. Without them 4.1.128 reads the clearances but takes the minimum via (seen live: 18/11.8 mil on a
+  // board whose default is 24/12). The engine knows one clearance and one via size for the whole run.
+  let viaRule = null;
+  if (A.boardRules !== false) {
+    const rules = await boardRulesMil();
+    const v = Array.isArray(A.via) ? { d: A.via[0], h: A.via[1] } : A.via === 'min' ? { d: rules.via.minD, h: rules.via.minH } : { d: rules.via.defD, h: rules.via.defH };
+    if (rules.via.minD && (v.d < rules.via.minD - 0.02 || v.h < rules.via.minH - 0.02)) return fail('RULE_CONFLICT', 'via ' + v.d + '/' + v.h + ' mil is below the board minimum ' + rules.via.minD + '/' + rules.via.minH);
+    const er = Object.assign({}, rules.engine); if (v.d) er.via = v;
+    engineConfig = merge(engineConfig, { rules: er }); viaRule = rules.via;
+  }
   if (A.engine) engineConfig = merge(engineConfig, A.engine);
+  if (viaRule && viaRule.minD && engineConfig.rules && engineConfig.rules.via && (engineConfig.rules.via.d < viaRule.minD - 0.02 || engineConfig.rules.via.h < viaRule.minH - 0.02)) return fail('RULE_CONFLICT', 'engine.rules.via is below the board minimum ' + viaRule.minD + '/' + viaRule.minH + ' mil');
+  const existing = A.existing || 'keep';
+  if (existing === 'remove' && A.confirmRemove !== true) {
+    const n = ((await eda.pcb_PrimitiveLine.getAll()) || []).filter((l) => isCopper_(st_(l, 'Layer'))).length + ((await eda.pcb_PrimitiveVia.getAll()) || []).length;
+    if (n) return fail('NOT_CONFIRMED', 'existing:"remove" would delete ' + n + ' tracks and vias: ask the user, then pass confirmRemove:true. To repair a few nets use the propose_route tool instead', { objects: n });
+  }
+  const viasBefore = new Set(((await eda.pcb_PrimitiveVia.getAll()) || []).map((v) => st_(v, 'PrimitiveId')));
 
   // Guard the SMD pads of skipped nets with temporary no-wire keep-outs (removed again below, whatever happens).
   // Seen on 4.1.128 (smoketest 18x14, 4 runs): with skipNets:["GND"] the engine ran a 16 mil VBUS track across
@@ -135,7 +155,7 @@ return guarded(async () => {
   try {
     job = await eda.pcb_Document.startAutoRouting({
       optimization: 2, // EPCB_AutoRoutingOptimization.ULTRA_FAST
-      existingPrimitiveMode: A.existing || 'remove',
+      existingPrimitiveMode: existing,
       engineConfig,
     });
   } catch (e) { await dropGuards(); throw e; }
@@ -162,6 +182,10 @@ return guarded(async () => {
   }
   let ratlines = null;
   try { const r = await eda.pcb_Document.getRatlines({ limit: 200 }); ratlines = r.total !== undefined ? r.total : (r.items || []).length; } catch (e) { ratlines = 'unavailable'; }
+  if (viaRule && viaRule.minD) {
+    const small = ((await eda.pcb_PrimitiveVia.getAll()) || []).filter((v) => !viasBefore.has(st_(v, 'PrimitiveId')) && (st_(v, 'Diameter') < viaRule.minD - 0.05 || st_(v, 'HoleDiameter') < viaRule.minH - 0.05)).map((v) => [st_(v, 'PrimitiveId'), st_(v, 'Net'), st_(v, 'Diameter'), st_(v, 'HoleDiameter')]);
+    if (small.length) return fail('UNDERSIZED_VIAS', small.length + ' new via(s) are below the board minimum ' + viaRule.minD + '/' + viaRule.minH + ' mil', { vias: small.slice(0, 20), jobId: job.jobId, unroutedRatlines: ratlines, engineConfig, preset });
+  }
   if (guardsLeft) return fail('GUARDS_LEFT', guardsLeft + ' temporary pad keep-outs could not be removed: run pcb-keepout {clear:true, all:true}', { jobId: job.jobId, unroutedRatlines: ratlines, engineConfig, preset });
   return { ok: true, jobId: job.jobId, status: st, unroutedRatlines: ratlines, log, engineConfig, preset, guards: guards.length };
 });

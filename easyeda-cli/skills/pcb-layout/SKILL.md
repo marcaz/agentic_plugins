@@ -5,6 +5,8 @@ description: Lay out an EasyEDA Pro PCB through the CLI - import from the schema
 
 # PCB layout
 
+For a finished board with errors, or for a few nets, use the `repair-board` skill: this one places and routes whole boards.
+
 Requires the `easyeda-cli` skill. `W="node ${CLAUDE_PLUGIN_ROOT}/scripts/eda.mjs"`. Start only after
 `sch-check` passed. Coordinates are mm from the outline's lower-left corner.
 
@@ -80,7 +82,8 @@ via beside each GND pad ties the two layers together. Sequence (tuned on 4.1.128
    the router cannot run a track across a GND pad; it removes them after the job and fails with `GUARDS_LEFT` if any remain):
    `$W run pcb-route --args '{"preset":"tidy","skipNets":["GND"],"existing":"keep","classes":[{"name":"PWR","nets":["+3V3"],"width":20}]}' --timeout 300000 --step pcb-route`
    `tidy` adds a 16 mil class for the other power nets and an 8 mil class for signals (`powerWidth`,
-   `signalWidth`). Use `existing:"remove"` when there are no stubs. Check `unroutedRatlines`: only GND may be left.
+   `signalWidth`). `existing` defaults to `keep`; `remove` deletes all copper and needs `confirmRemove:true` (only on a board you are laying out yourself).
+   The board's own rules (default via, clearances) are sent automatically; `via:"min"` allows the smallest legal via. Check `unroutedRatlines`: only GND may be left.
    Keep `value.engineConfig`: passing it back as `engine` reproduces the run.
 3. **Pour** (use the board size from the outline step): `$W run pcb-pour --args '{"net":"GND","layers":[1,2],"widthMm":<W>,"heightMm":<H>}' --step pcb-pour`.
 4. **Stitch**: `$W run pcb-stitch --timeout 120000 --step pcb-stitch`. Read `created` and `skipped`. A rerun adds
