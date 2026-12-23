@@ -4,6 +4,7 @@ from copy import deepcopy
 from hashlib import sha256
 import json
 import os
+import re
 from pathlib import Path
 
 import circuit
@@ -11,7 +12,7 @@ import circuit
 COLLECTIONS = ("components", "wires", "graphics", "ports", "flags")
 MARKERS = {"ports": ("direction", ("IN", "OUT", "BI")),
            "flags": ("flag", ("Power", "Ground", "AnalogGround", "ProtectGround"))}
-VOLATILE = {"project", "session", "expected", "timestamp", "recovery", "unsaved"}
+VOLATILE = {"project", "session", "expected", "timestamp", "recovery", "unsaved", "saveState"}
 INPUT_ERRORS = (KeyError, TypeError, IndexError, AttributeError, ValueError)
 
 
@@ -177,17 +178,186 @@ def _individual_findings(rows):
         if row.get("rule") == "CHECKFLOATPIN" and row["primitives"] else [row])]
 
 
+AUTO_NET = re.compile(r"^\$\d+N\d+$")
+
+
+def _for_validation(snapshot):
+    """Unknown NC is reported by diff instead of rejected. Everything else is still validated."""
+    shot = deepcopy(snapshot)
+    for page in shot.get("pages") or []:
+        for part in page.get("components") or []:
+            for pin in part.get("pins") or []:
+                if type(pin.get("nc")) is not bool:
+                    pin["nc"] = False
+    return shot
+
+
+def _coverage(before, after):
+    """Text and NC coverage of both snapshots. Partial coverage never yields a clean result."""
+    text, attribute, nc, issues = "complete", "complete", "complete", []
+    for label, shot in (("before", before), ("after", after)):
+        for page in shot["pages"]:
+            notes = page.get("annotationCoverage") or {}
+            where = f"{page['id']} ({label} snapshot)"
+            if notes.get("Text") == "partial" or any(
+                    g.get("type") == "Text" and not isinstance(g.get("text"), str) for g in page.get("graphics", [])):
+                text = "partial"
+                issues.append(f"text content unavailable on {where}")
+            if notes.get("Attribute") == "partial":
+                attribute = "partial"
+                issues.append(f"attribute content unavailable on {where}")
+            if notes.get("nc") == "partial" or any(
+                    type(p.get("nc")) is not bool for c in page.get("components", []) for p in c["pins"]):
+                nc = "partial"
+                issues.append(f"no-connect state unknown on {where}")
+    return dict(text=text, attribute=attribute, nc=nc), issues
+
+
+def _fields(a, b, skip=("id",)):
+    """Field-level differences. A key present on one side only has only that side."""
+    out = {}
+    for key in sorted((a.keys() | b.keys()) - set(skip)):
+        if key in a and key in b and _json(a[key]) == _json(b[key]):
+            continue
+        out[key] = {side: row[key] for side, row in (("before", a), ("after", b)) if key in row}
+    return out
+
+
+def _unknown_nc(*pins):
+    return any(p is not None and type(p.get("nc")) is not bool for p in pins)
+
+
+def _pin_changes(left, right):
+    a, b = ({p["number"]: p for p in pins} for pins in (left, right))
+    out = []
+    for number in sorted(a.keys() | b.keys()):
+        x, y = a.get(number), b.get(number)
+        if x is not None and y is not None:
+            fields = _fields(x, y, ("number",))
+            if not fields:
+                continue
+            row = dict(number=number, fields=fields)
+        else:
+            row = dict(number=number, added=y) if x is None else dict(number=number, removed=x)
+        if _unknown_nc(x, y):
+            row["nc"] = "unknown"
+        out.append(row)
+    return out
+
+
+def _modified(kind, x, y):
+    if kind != "components":
+        return dict(id=y["id"], fields=_fields(x, y))
+    return dict(id=y["id"], fields=_fields(x, y, ("id", "pins")), pins=_pin_changes(x["pins"], y["pins"]))
+
+
+def _by_id(left, right, kind):
+    """Same project: every primitive is matched by its stable ID and reported once."""
+    a, b = _index(left, lambda r: r["id"]), _index(right, lambda r: r["id"])
+    modified = []
+    for key in sorted(a.keys() & b.keys()):
+        if _json(a[key]) != _json(b[key]):
+            row = _modified(kind, a[key], b[key])
+            if row["fields"] or row.get("pins"):
+                modified.append(row)
+    return dict(added=[b[k] for k in sorted(b.keys() - a.keys())],
+                removed=[a[k] for k in sorted(a.keys() - b.keys())], modified=modified)
+
+
+def _endpoints(snapshot, same):
+    """Pin endpoint -> (scope, net) for every pin; None for a pin without a net."""
+    nets, labels = {}, {}
+    for page in snapshot["pages"]:
+        scope = page["schematic"] if same else _json([page.get("board", ""), page.get("schematicName", "")])
+        for part in page.get("components", []):
+            for pin in part["pins"]:
+                key = _json([part["id"], pin["number"]] if same else [scope, part["ref"], pin["number"]])
+                labels[key] = f"{part['ref']}.{pin['number']}"
+                nets[key] = (scope, pin["net"]) if pin["net"] else None
+    return nets, labels
+
+
+def _net_changes(before, after, same):
+    """Classify net membership changes by endpoint sets across pages. Independent of ERC."""
+    old, old_labels = _endpoints(before, same)
+    new, new_labels = _endpoints(after, same)
+    labels = {**old_labels, **new_labels}
+
+    def groups(nets):
+        out = defaultdict(set)
+        for endpoint, net in nets.items():
+            if net:
+                out[net].add(endpoint)
+        return out
+
+    def describe(net, members):
+        scope = net[0] if same else json.loads(net[0])
+        return dict(net=net[1], scope=scope, endpoints=sorted(labels[e] for e in members),
+                    keys=[json.loads(e) for e in sorted(members)])
+
+    prior, current = groups(old), groups(new)
+    persisting = {e for e in old.keys() & new.keys() if old[e] and new[e]}
+    overlap = Counter((old[e], new[e]) for e in persisting)
+    size_b = Counter(old[e] for e in persisting)
+    size_a = Counter(new[e] for e in persisting)
+
+    def flows(b, a):  # most of the prior group went into a
+        return 2 * overlap[b, a] > size_b[b]
+
+    def comes(a, b):  # most of the current group came from b
+        return 2 * overlap[b, a] > size_a[a]
+
+    merges, splits, explained = [], [], set()
+    for a in sorted(current):
+        sources = sorted(b for b in prior if (b, a) in overlap and flows(b, a))
+        if len(sources) > 1:
+            merges.append(dict(after=describe(a, current[a]), before=[describe(b, prior[b]) for b in sources],
+                               labelSurvives=next((b[1] for b in sources if b[1] == a[1]), None)))
+            explained.update((b, a) for b in sources)
+    for b in sorted(prior):
+        targets = sorted(a for a in current if (b, a) in overlap and comes(a, b))
+        if len(targets) > 1:
+            splits.append(dict(before=describe(b, prior[b]), after=[describe(a, current[a]) for a in targets],
+                               labelSurvives=next((a[1] for a in targets if a[1] == b[1]), None)))
+            explained.update((b, a) for a in targets)
+    grouped = {g for pair in explained for g in pair}
+    renumbered, renamed = [], []
+    for (b, a) in sorted(overlap):
+        if not (flows(b, a) and comes(a, b)):
+            continue
+        explained.add((b, a))
+        if b in grouped or a in grouped or b[1] == a[1]:
+            continue
+        auto = bool(AUTO_NET.match(b[1]) and AUTO_NET.match(a[1]))
+        same_members = prior[b] == current[a]
+        row = dict(before=b[1], after=a[1], scope=describe(a, current[a])["scope"],
+                   endpoints=sorted(labels[e] for e in current[a]))
+        if auto and same_members:
+            renumbered.append(row)
+        else:
+            renamed.append(dict(row, automatic=auto, sameEndpoints=same_members))
+    moved = [dict(endpoint=labels[e], key=json.loads(e), before=old[e][1], after=new[e][1])
+             for e in sorted(persisting) if (old[e], new[e]) not in explained and old[e] != new[e]]
+    attached = [dict(endpoint=labels[e], key=json.loads(e), net=new[e][1], newEndpoint=e not in old)
+                for e in sorted(new) if new[e] and not old.get(e)]
+    detached = [dict(endpoint=labels[e], key=json.loads(e), net=old[e][1], removedEndpoint=e not in new)
+                for e in sorted(old) if old[e] and not new.get(e)]
+    return dict(merges=merges, splits=splits, renumbered=renumbered, renamed=renamed,
+                attached=attached, detached=detached, moved=moved)
+
+
 def diff(before, after):
     """Compare by stable identity within a project, by semantic properties across copies."""
     try:
-        _checked(before)
-        _checked(after)
+        _checked(_for_validation(before))
+        _checked(_for_validation(after))
         same = before["project"] == after["project"]
         def index(snapshot):
             return _index(snapshot["pages"], lambda p: p["id"] if same else _page_key(p))
 
         old, new = index(before), index(after)
-        changes, pins = [], []
+        coverage, issues = _coverage(before, after)
+        changes, pins, parts = [], [], []
         prior = _without(before, *VOLATILE, "pages", "erc")
         current = _without(after, *VOLATILE, "pages", "erc")
         if _json(prior) != _json(current):
@@ -195,31 +365,55 @@ def diff(before, after):
         for key in sorted(old.keys() | new.keys()):
             left, right = old.get(key, {}), new.get(key, {})
             page = (right or left)["id"]
-            skip = COLLECTIONS if same else (*COLLECTIONS, "id", "schematic")
+            skip = (*COLLECTIONS, "annotationCoverage") if same else (
+                *COLLECTIONS, "annotationCoverage", "id", "schematic")
             a, b = _without(left, *skip), _without(right, *skip)
             if _json(a) != _json(b):
                 changes.append(dict(page=page, kind="page", before=a, after=b))
             for kind in COLLECTIONS:
-                def rows(sheet):
-                    return [r if same else _normalized(kind, r) for r in sheet.get(kind, [])]
-                delta = _delta(rows(left), rows(right))
+                if same:
+                    delta = _by_id(left.get(kind, []), right.get(kind, []), kind)
+                else:
+                    delta = _delta(*([_normalized(kind, r) for r in sheet.get(kind, [])] for sheet in (left, right)))
                 if any(delta.values()):
                     changes.append(dict(page=page, kind=kind, **delta))
+            def by_ref(sheet):
+                return {c["ref"]: c for c in sheet.get("components", [])}
+            if same:
+                for row in next((c["modified"] for c in changes
+                                 if c.get("page") == page and c["kind"] == "components"), []):
+                    ref = next(c["ref"] for c in right["components"] if c["id"] == row["id"])
+                    parts.append(dict(page=page, ref=ref, **row))
+            else:
+                a, b = by_ref(left), by_ref(right)
+                for ref in sorted(a.keys() & b.keys()):
+                    x, y = _normalized("components", a[ref]), _normalized("components", b[ref])
+                    if _json(x) != _json(y):
+                        row = _modified("components", dict(x, id=a[ref]["id"]), dict(y, id=b[ref]["id"]))
+                        parts.append(dict(page=page, ref=ref, **row))
             def membership(sheet):
-                return {(c["ref"], p["number"]): [p["net"], p["nc"]]
-                        for c in sheet.get("components", []) for p in c["pins"]}
+                return {(c["ref"], p["number"]): p for c in sheet.get("components", []) for p in c["pins"]}
             a, b = membership(left), membership(right)
             for ref, number in sorted(a.keys() | b.keys()):
-                if a.get((ref, number)) != b.get((ref, number)):
-                    pins.append(dict(page=page, ref=ref, number=number, before=a.get((ref, number)),
-                                     after=b.get((ref, number))))
+                x, y = a.get((ref, number)), b.get((ref, number))
+                state = [[p["net"], p["nc"]] if p else None for p in (x, y)]
+                if state[0] != state[1]:
+                    row = dict(page=page, ref=ref, number=number, before=state[0], after=state[1])
+                    if _unknown_nc(x, y):
+                        row["nc"] = "unknown"
+                    pins.append(row)
         x, y = (s["erc"]["findings"] if same else _canonical(s)["findings"] for s in (before, after))
         x, y = _individual_findings(x), _individual_findings(y)
         erc = _delta(x, y)
         remaining = Counter(map(_json, x)) & Counter(map(_json, y))
-        return dict(outcome="changed" if changes or any(erc.values()) else "unchanged",
+        if "partial" in coverage.values():
+            outcome = "incomplete"
+        else:
+            outcome = "changed" if changes or any(erc.values()) else "unchanged"
+        return dict(outcome=outcome,
                     persistingFindings=[json.loads(i) for i in sorted(remaining.elements())],
-                    changes=changes, pinChanges=pins, erc=erc)
+                    changes=changes, pinChanges=pins, componentChanges=parts,
+                    netChanges=_net_changes(before, after, same), erc=erc, coverage=coverage, issues=issues)
     except INPUT_ERRORS as exc:
         return dict(outcome="incomplete", issues=[str(exc)])
 
@@ -242,6 +436,9 @@ def _expand(snapshot, request):
         parent = {k: parents[0][k] for k in ("board", "schematic", "schematicName") if k in parents[0]}
         page = dict(parent, id=alias, name=item["name"], components=[], wires=[], obstacles=[],
                     ports=[], flags=[], graphics=[], coverage="complete")
+        if "annotationCoverage" in parents[0]:
+            # A new page starts empty, so the extension reports complete annotation coverage.
+            page["annotationCoverage"] = {"Text": "complete", "Attribute": "complete", "nc": "complete"}
         pages[alias] = page
         shot["pages"].append(page)
         steps.append(dict(action="create-page", page=alias, name=item["name"], schematic=item["schematic"]))

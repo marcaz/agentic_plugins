@@ -124,6 +124,15 @@ class Transport(unittest.TestCase):
     def test_package(self):
         self.exercise(3)
 
+    def test_build_is_byte_identical(self):
+        import build_eext
+        with tempfile.TemporaryDirectory() as temp, patch("builtins.print"):
+            first, second = Path(temp, "a.eext"), Path(temp, "b.eext")
+            build_eext.main(str(first))
+            build_eext.main(str(second))
+            self.assertEqual(first.read_bytes(), second.read_bytes())
+            self.assertEqual(first.read_bytes(), Path("fc_eda_bridge.eext").read_bytes())
+
     def exercise(self, doc_type):
         with zipfile.ZipFile("fc_eda_bridge.eext") as package:
             source = package.read("dist/index.js")
@@ -197,7 +206,11 @@ class Transport(unittest.TestCase):
                             auto(*args,journal+"2")
                         return
                     if doc_type == 1:
-                        self.assertEqual(workflow.doctor(cli._http,cli.rpc)["state"],"schematic_ready")
+                        report = workflow.doctor(cli._http,cli.rpc,expect_project="project")
+                        self.assertEqual(report["state"],"schematic_ready")
+                        self.assertEqual(report["writeAuth"],{"tokenPresent":True,"serverAccepts":True,"writesEnabled":True})
+                        self.assertTrue(report["project"]["matches"])
+                        self.assertEqual(report["handshake"]["source"],"connect-time")
                         self.assertEqual(workflow.schematic_netlist(cli.rpc,"PADS")["netlist"],"PADS net data")
                         with self.assertRaises(ValueError):
                             workflow.Reader(cli.rpc)

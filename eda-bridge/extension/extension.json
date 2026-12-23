@@ -3,7 +3,7 @@
   "uuid": "fcedabridge000000000000000000001",
   "displayName": "FC EDA Bridge",
   "description": "Local bridge for schematic snapshots, reviewed circuit edits and PCB checks.",
-  "version": "1.0.0-rc.5",
+  "version": "1.0.0-rc.6",
   "publisher": "rp_fc_fable",
   "engines": { "eda": "^2.3.0" },
   "license": "MIT",

@@ -7,6 +7,7 @@ import automation
 import projects
 import workflow
 import server
+from version import VERSION
 from test_engineering import spec
 from test_projects import snapshot
 
@@ -65,7 +66,7 @@ class Automation(TestCase):
             attempts = []
             def rpc(op, **kw):
                 if op == "info":
-                    return dict(extension="1.0.0-rc.5",protocol=2)
+                    return dict(extension=VERSION,protocol=2)
                 params = kw["params"]
                 attempts.append(params["kind"])
                 if params["kind"] == "project-begin":

@@ -9,6 +9,7 @@ import epru
 import policy
 import server
 import workflow as w
+from version import VERSION
 
 
 CTX = dict(project="project", pcb="board", session="abc", type=3)
@@ -183,7 +184,7 @@ class Guard(unittest.TestCase):
         self.assertFalse(b.pending)
 
     def test_project_handshake_isolation(self):
-        hello = dict(kind="hello", info=dict(INFO, extension="1.0.0-rc.5"))
+        hello = dict(kind="hello", info=dict(INFO, extension=VERSION))
         self.assertTrue(server.matches_project(hello, "project"))
         self.assertFalse(server.matches_project(dict(kind="hello", info=INFO), "project"))
         for msg in (hello, None, {}, dict(kind="hello", info={}), dict(kind="res", info=INFO)):

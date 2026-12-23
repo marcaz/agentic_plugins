@@ -126,10 +126,17 @@ def inspect_device(rpc, device):
                     r.failures.append(f"Unexpected geometry returned for unit {unit}")
                 d["symbols"].append({"libraryUuid": sym["libraryUuid"], **geo})
     if fp:
-        geo = r.read(rpc, "lib_Footprint.getGeometry", list(_id(fp)))
+        import footprints  # shared resolver: failures are recorded, a non-dict result is never dropped silently
+        found = footprints.resolve_geometry(rpc, None, fp["uuid"], fp["libraryUuid"], order="binding-first",
+                                           report_all=False)
+        geo = found["geometry"]
         if isinstance(geo, dict):
             d["footprint"] = {"libraryUuid": fp["libraryUuid"], **geo}
+        else:
+            r.missing.append("footprint geometry")
     result = check_device(d)
+    if fp:  # labelled outside the device record so reviewed evidence keeps comparing equal
+        result["footprintRead"] = {"candidates": found["candidates"], "resolved": found["resolved"]}
     for key in ("missing", "failures"):
         result[key].extend(issue for issue in getattr(r, key) if issue not in result[key])
     if result["failures"]:

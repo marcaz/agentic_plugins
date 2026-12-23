@@ -12,6 +12,9 @@ def path_kind(path):
         return "unknown"
     if path in POLICY["paths"] or re.fullmatch(POLICY["getter"], path):
         return "read"
+    # Native writes reachable only through the reviewed sheet-edit executor.
+    if path in POLICY.get("guarded", []):
+        return "guarded"
     for kind in ("geometry", "selection", "rules", "lifecycle"):
         if path.split(".")[-1] in POLICY[kind]:
             return kind

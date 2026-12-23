@@ -199,3 +199,26 @@ class SpecTests(unittest.TestCase):
             s = spec()
             change(s)
             self.assertEqual(e.validate_spec(s)["outcome"], "incomplete", change)
+
+
+class FootprintReadTests(unittest.TestCase):
+    def test_inspect_device_footprint_failure_recorded_missing(self):
+        d = device()
+        # Bound library has no entry and the project library fails: recorded, never silently dropped.
+        rpc = Mock(side_effect=[d["item"], d["symbols"][0], None, SystemExit("call failed: timeout after 70.0s")])
+        result = e.inspect_device(rpc, d)
+        self.assertEqual(result["outcome"], "incomplete")
+        self.assertIn("footprint geometry", result["missing"])
+        self.assertNotIn("footprint", result["device"])
+        read = result["footprintRead"]
+        self.assertEqual([(c["source"], c["geometry"]) for c in read["candidates"]],
+                         [("supplier-library", "not_found"), ("project", "timeout")])
+        self.assertEqual(read["resolved"]["source"], "unresolved")
+        # A project-library copy is found and labelled; the binding stays the device's own.
+        rpc = Mock(side_effect=[d["item"], d["symbols"][0], None, d["footprint"]])
+        result = e.inspect_device(rpc, d)
+        self.assertEqual(result["outcome"], "verified", result)
+        self.assertEqual(result["footprintRead"]["resolved"]["source"], "project")
+        self.assertEqual(result["device"]["footprint"]["libraryUuid"], "fp-lib")
+        self.assertEqual([c.kwargs["args"] for c in rpc.call_args_list][-2:],
+                         [["footprint", "fp-lib"], ["footprint", "project"]])

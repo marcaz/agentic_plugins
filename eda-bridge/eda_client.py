@@ -7,11 +7,12 @@ Projects can import this module and add their own subcommands:
     ap, sub = eda_client.build_parser(dump_dir=...)
     p = sub.add_parser("mycheck"); p.set_defaults(fn=...)
     a = ap.parse_args(); a.fn(a)
-Helpers: rpc, require_connected, live_model, get_model, apply_set_net.
+Helpers: rpc, try_rpc, require_connected, live_model, get_model, apply_set_net.
 """
 import argparse
 import json
 import os
+import socket
 import sys
 import time
 import urllib.error
@@ -28,14 +29,20 @@ SERVER = os.path.join(HERE, "server.py")
 
 
 # ---------------- bridge client ----------------
-def _http(path, body=None, timeout=90):
+def _request(path, body=None, timeout=90):
+    """One HTTP exchange. Raises urllib/OS errors. The token is sent, never returned or printed."""
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(HTTP + path, data=data, headers={"Content-Type": "application/json"})
-    if body and body.get("op") == "apply_plan" and os.environ.get("FC_BRIDGE_TOKEN"):
+    authorized = path == "/auth" or (isinstance(body, dict) and body.get("op") == "apply_plan")
+    if authorized and os.environ.get("FC_BRIDGE_TOKEN"):
         req.add_header("Authorization", "Bearer " + os.environ["FC_BRIDGE_TOKEN"])
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read())
+
+
+def _http(path, body=None, timeout=90):
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return json.loads(r.read())
+        return _request(path, body, timeout)
     except urllib.error.URLError as e:
         sys.exit(f"bridge server not reachable at {HTTP} ({e.reason}). Start: python \"{SERVER}\"")
 
@@ -49,6 +56,34 @@ def rpc(op, **kw):
     if not res.get("ok"):
         sys.exit(f"{op} failed: {res.get('error')}")
     return res.get("result")  # undefined results (deleted id, void API) arrive without the key
+
+
+def _timed_out(exc):
+    return isinstance(exc, (TimeoutError, socket.timeout)) or (
+        isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, (TimeoutError, socket.timeout)))
+
+
+def try_rpc(op, **kw):
+    """Like rpc, but never exits: {"ok", "result", "error", "timeout"}.
+    timeout is true for a server-side "timeout after" reply and for a client-side read timeout."""
+    from policy import classify
+    request = dict(op=op, **kw)
+    if op != "apply_plan" and classify(request) != "read":
+        return {"ok": False, "result": None, "error": "unsupported or unsafe request", "timeout": False}
+    try:
+        res = _request("/rpc", request, timeout=kw.get("timeout", 60) + 10)
+    except (urllib.error.URLError, OSError) as exc:
+        if _timed_out(exc):
+            return {"ok": False, "result": None, "error": "client timeout, effects unknown", "timeout": True}
+        if isinstance(exc, urllib.error.HTTPError):
+            return {"ok": False, "result": None, "error": f"server error {exc.code}", "timeout": False}
+        return {"ok": False, "result": None, "error": "server unreachable", "timeout": False}
+    except ValueError:
+        return {"ok": False, "result": None, "error": "invalid server reply", "timeout": False}
+    if not isinstance(res, dict) or not res.get("ok"):
+        error = str(res.get("error")) if isinstance(res, dict) else "invalid server reply"
+        return {"ok": False, "result": None, "error": error, "timeout": error.startswith("timeout after")}
+    return {"ok": True, "result": res.get("result"), "error": None, "timeout": False}
 
 
 def require_connected():
@@ -149,17 +184,24 @@ def apply_set_net(net, lines, vias, arcs=(), pours=()):
 
 def cmd_workflow(a):
     import workflow
+    from version import PROTOCOL, VERSION
     try:
         import automation
+        import bridge_commands
         if getattr(a, "out", None) and os.path.exists(a.out):
             raise ValueError("output already exists")
         if a.cmd=="project-apply" and a.out and os.path.abspath(a.out)==os.path.abspath(a.journal):
             raise ValueError("journal and output must use different paths")
         if a.cmd=="project-apply":
             status = _http("/status")
-            if status.get("server")!="1.0.0-rc.5" or status.get("protocol")!=2:
+            if status.get("server")!=VERSION or status.get("protocol")!=PROTOCOL:
                 raise ValueError("project editing requires the matching server")
-        result = automation.run(a, rpc) if getattr(a,"automation",False) else workflow.execute(a, _http, rpc)
+        if getattr(a, "bridge", False):
+            result = bridge_commands.run(a, _http, rpc, try_rpc)
+        elif getattr(a, "automation", False):
+            result = automation.run(a, rpc)
+        else:
+            result = workflow.execute(a, _http, rpc, try_rpc)
         if getattr(a, "out", None) and a.cmd != "circuit-preview":
             with open(a.out, "x", encoding="utf-8") as f:
                 if a.cmd == "schematic-netlist":
@@ -169,18 +211,21 @@ def cmd_workflow(a):
                     json.dump(result, f, ensure_ascii=False, indent=2)
         if not isinstance(result,dict):
             raise ValueError("invalid command result")
-        if result.get("kind") == "schematic":
+        if result.get("kind") in ("schematic", "sheet-edit"):
             result = {k:v for k,v in result.items() if k != "baseline"}
         print(json.dumps(result, ensure_ascii=False, indent=2))
+    except NotImplementedError:
+        print(json.dumps({"outcome": "incomplete", "error": "not implemented"}))
+        raise SystemExit(2)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, SystemExit, zipfile.BadZipFile) as exc:
         print(json.dumps({"outcome": "incomplete", "error": str(exc),
-                          "readback_required": a.cmd in ("apply","project-apply")}))
+                          "readback_required": a.cmd in ("apply","project-apply")}, ensure_ascii=False))
         raise SystemExit(2)
     if result.get("target_status") == "unresolved":
         raise SystemExit(2)
-    if result.get("outcome") == "incomplete" or result.get("state", "ready") not in ("ready", "schematic_ready"):
+    if result.get("outcome") in ("incomplete", "partial") or result.get("state", "ready") not in ("ready", "schematic_ready"):
         raise SystemExit(2)
-    if result.get("outcome") in ("violations", "review", "failed"):
+    if result.get("outcome") in ("violations", "review", "failed", "not_applied"):
         raise SystemExit(1)
 
 
@@ -284,6 +329,7 @@ def build_parser(description=__doc__, dump_dir=None):
         p.set_defaults(fn=cmd_workflow)
         if name == "doctor":
             p.add_argument("--pcb")
+            p.add_argument("--expect-project", help="stop unless the LIVE editor context is this project UUID")
         if name == "drc":
             p.add_argument("--json", action="store_true", help="JSON is the default")
         if name in ("inspect-drc", "repair-plan"):
@@ -300,12 +346,15 @@ def build_parser(description=__doc__, dump_dir=None):
         if name == "apply":
             p.add_argument("plan")
             p.add_argument("--recovery", required=True, help="matching .epru backup ZIP")
+            p.add_argument("--snapshot", help="current project snapshot for the recovery freshness check")
     p = sub.add_parser("api")
     p.add_argument("target", help="namespace (pcb_PrimitivePour) or getter (pcb_PrimitivePour.get) with --id")
     p.add_argument("--id")
     p.set_defaults(fn=cmd_api)
     import automation
+    import bridge_commands
     automation.commands(sub, cmd_workflow)
+    bridge_commands.register(sub, cmd_workflow)
     return ap, sub
 
 
