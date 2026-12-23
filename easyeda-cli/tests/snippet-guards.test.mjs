@@ -47,6 +47,7 @@ test('pcb-route: skipped-net pads (incl. POLYGON) get temporary keep-outs that a
     obj({ PrimitiveId: 'p4', Net: 'GND', Layer: 1, X: 400, Y: 125, Rotation: 90, Pad: ['RECT', 40, 20, 0] }),
   ] };
   const eda = Object.assign(base(), {
+    pcb_PrimitiveLine: { getAll: async () => [] }, pcb_PrimitiveVia: { getAll: async () => [] },
     pcb_Layer: { getAllLayers: async () => [{ id: 1, type: 'SIGNAL', layerStatus: 1 }, { id: 2, type: 'SIGNAL', layerStatus: 1 }] },
     pcb_PrimitiveComponent: { getAll: async () => [obj({ PrimitiveId: 'j1', Designator: 'J1' })], getAllPinsByPrimitiveId: async (id) => pins[id] || [] },
     pcb_MathPolygon: { createPolygon: (src) => ({ src }) },
@@ -80,6 +81,7 @@ test('pcb-route: guard rectangles cover the pad extent plus the margin', async (
   const made = [];
   const pins = [obj({ PrimitiveId: 'p4', Net: 'GND', Layer: 2, X: 400, Y: 125, Rotation: 90, Pad: ['RECT', 40, 20, 0] })];
   const eda = Object.assign(base(), {
+    pcb_PrimitiveLine: { getAll: async () => [] }, pcb_PrimitiveVia: { getAll: async () => [] },
     pcb_Layer: { getAllLayers: async () => [{ id: 1, type: 'SIGNAL', layerStatus: 1 }, { id: 2, type: 'SIGNAL', layerStatus: 1 }] },
     pcb_PrimitiveComponent: { getAll: async () => [obj({ PrimitiveId: 'u' })], getAllPinsByPrimitiveId: async () => pins },
     pcb_MathPolygon: { createPolygon: (src) => ({ src }) },

@@ -1,11 +1,15 @@
 {
-  "description": "easyeda-cli safety guard: confirm order/abort/delete commands, block easyeda-pro from PowerShell (stdout is lost there).",
+  "description": "easyeda-cli safety guard: confirm order/abort/delete/overwrite commands from the shell and from the EasyEDA MCP tools, block easyeda-pro from PowerShell (stdout is lost there).",
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash|PowerShell",
+        "matcher": "Bash|PowerShell|mcp__.*easyeda.*",
         "hooks": [
-          { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/guard.mjs\"", "timeout": 15 }
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/guard.mjs\"",
+            "timeout": 15
+          }
         ]
       }
     ]

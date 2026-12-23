@@ -46,8 +46,8 @@ claude --plugin-dir E:/VTProjects/agentic_plugins/easyeda-cli
 ```
 
 **Claude Desktop (Customize → Plugins):** add the marketplace `marcaz/agentic_plugins`, then install
-**easyeda-cli**. In plain Desktop chat (no Bash) only the MCP tools are available; full runs need the
-Code tab or the CLI.
+**easyeda-cli**. Whether plain Desktop chat loads plugin MCP servers depends on the app
+(see Claude's plugin platform support page); the Code tab, the CLI and cloud sessions linked to this PC do. Full runs need the Code tab or the CLI.
 
 ## What you get
 
@@ -56,6 +56,8 @@ Code tab or the CLI.
 | Skill | `/easyeda-cli:new-board` | Whole flow with stage gates: spec → project → schematic → PCB → export → order |
 | Skill | `/easyeda-cli:schematic` | One page per block, wires inside blocks, labels between them, DRC gate |
 | Skill | `/easyeda-cli:pcb-layout` | Dump, automatic placement and smallest clean whole-mm board, tidy route, pour, stitch, DRC loop, routing score, cheap views |
+| Skill | `/easyeda-cli:repair-board` | Fix an existing board: explain DRC, find blockers, reroute a few nets, apply, verify after reload |
+| Agent | `board-reviewer` | Independent read-only check of a changed board |
 | Skill | `/easyeda-cli:export-order` | Gerber/BOM/CPL/STEP/iBOM export, `REPORT.md`, order URL after a chat yes |
 | Skill | `easyeda-cli` (auto) | Core rules: wrapper, response contract, sessions, units, verified API quirks |
 | Script | `scripts/eda.mjs` | Wrapper: doctor, sessions, open/close, run snippet, doc, validate. Evidence per call |
@@ -63,9 +65,11 @@ Code tab or the CLI.
 | Script | `scripts/place.mjs` | Automatic placement from a `pcb-dump`: connectors on edges, satellites by their pins, annealing, board size (`--board WxH`, `--auto-size`, `--holes`); writes `pcbOutlineArgs` / `pcbPlaceArgs` |
 | Script | `scripts/view.mjs` | `eda.mjs view text\|ascii\|svg\|png`: local views of the newest `pcb-dump`, no editor call |
 | Doc | `docs/dump-format.md` | Format of the `pcb-dump` geometry (mm, board frame) |
-| Snippets | `scripts/snippets/*.js` | 26 tested invoke bodies (`node scripts/eda.mjs list`), among them `pcb-dump` (read-only board geometry) and `sch-view` (page pin → net text, optional PNG) |
-| Hook | `hooks/guard.mjs` | Asks before order URLs, session abort, project/file deletion; denies `easyeda-pro` from PowerShell |
-| MCP | `easyeda-pro` | `easyeda-pro --mcp stdio` (tools `help`, `discover`, `call`), a fallback path |
+| Snippets | `scripts/snippets/*.js` | 32 invoke bodies (`node scripts/eda.mjs list`), among them `pcb-dump` (read-only board geometry) and `sch-view` (page pin → net text, optional PNG) |
+| Hook | `hooks/guard.mjs` | Shell and MCP calls: asks before order URLs, closing sessions, deletions, rule or source overwrites, board writes; denies `easyeda-pro` from PowerShell |
+| MCP | `easyeda` | `scripts/mcp.mjs`: high-level board tools with short answers (`board_brief`, `explain_drc`, `find_blockers`, `propose_route`, `preview_proposal`, `apply_proposal`, `undo_proposal`, `save_and_verify`, `clean_teardrops`) |
+| MCP | `easyeda-pro` | `easyeda-pro --mcp stdio` (tools `help`, `discover`, `call`), the raw fallback |
+| Library | `scripts/lib/*.mjs` | Offline board model, clearance checker, repair router, planner ([`docs/board-model.md`](docs/board-model.md)) |
 
 ## Usage
 
@@ -77,6 +81,12 @@ or start the flow directly: `/easyeda-cli:new-board USB-C to 3.3 V LDO with LED`
 
 Claude writes `board-spec.md` and waits for your approval before creating anything. It shows
 schematic and PCB screenshots at each gate and asks before generating an order URL.
+
+Repairing a board that is open in EasyEDA:
+
+> CAN_TX and CAN_RX have DRC errors and undersized vias. Fix them, do not move connectors.
+
+Claude explains the errors, computes a proposal offline, shows a before/after picture and asks before it changes the board.
 
 Manual use of the wrapper (Git Bash):
 
@@ -113,7 +123,8 @@ Every response is stored in `<workdir>/.easyeda-cli/evidence/NNN-<step>.json`. E
 - `startAutoLayout` overlapped U1 on J1, and `rollbackCommandGroup` returned true without restoring part positions: place with `place.mjs`, and re-place from a dump to undo.
 - `place.mjs` ignores silkscreen; run `pcb-silk` after routing to fix the designators. `--auto-size` stops early (try `--board` 1 mm smaller), bottom-side parts are untested, and `pcb-check` `padsOnPour` can list both ends of a GND ratline.
 - On tight boards the routing score stays below 85 (18 × 14 mm: 78.0 with DRC clean; 35 × 25 mm: 92.9).
-- Teardrops (no API) and panelisation are not automated. The editor DRC does not check silkscreen; `pcb-silk` does its own check.
+- `propose_route` repairs a few nets. It does not model pours or teardrops, has no differential pairs or length matching, and treats footprint copper as boxes. The editor DRC decides.
+- Adding teardrops (no API) and panelisation are not automated. The editor DRC does not check silkscreen; `pcb-silk` does its own check.
 - Verified quirks and workarounds: [`skills/easyeda-cli/references/api-notes.md`](skills/easyeda-cli/references/api-notes.md).
 
 ## Tests
@@ -124,6 +135,9 @@ node --test tests/*.test.mjs
 ```
 
 The tests use a fake `easyeda-pro` (`tests/fake-easyeda-pro.mjs`) and never touch the real client.
+The repair tools were run on a live 4-layer board with 140 parts (read, propose, apply, DRC, reload, undo to an identical board) by loading the snippets
+into the client; `mcp.mjs` itself has been tested against a fake editor only.
+Real boards for tests go to `tests/fixtures/private/`, which git ignores.
 The live pipeline was verified on a 2-block demo board (USB-C → AMS1117 → LED, 35 × 25 mm; re-placed with `place.mjs` it shrank to 18 × 14 mm):
 schematic DRC 0 errors, PCB DRC passed with 0 violations and 0 unrouted, 8 export files, report PASS.
 

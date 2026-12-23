@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { viewCli } from './view.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const SNIPPET_DIR = path.join(HERE, 'snippets');
+export const SNIPPET_DIR = path.join(HERE, 'snippets');
 const PRELUDE = path.join(SNIPPET_DIR, '_prelude.js');
 const DEFAULT_PRINT = 12000;
 
@@ -80,14 +80,21 @@ function writeState(opt, patch) {
 }
 
 // ---------- running the CLI ----------
+// Node refuses to start .cmd/.bat files without a shell (EINVAL since 18.20.2), so those go through cmd.exe with every argument quoted.
+export function commandFor(bin, args) {
+  if (/\.(m?js|cjs)$/i.test(bin)) return { cmd: process.execPath, argv: [bin, ...args], opts: {} };
+  if (/\.(cmd|bat)$/i.test(bin)) { const q = (a) => `"${String(a).replace(/"/g, '\\"').replace(/%/g, '%%')}"`; return { cmd: process.env.ComSpec || 'cmd.exe', argv: ['/d', '/s', '/c', `"${[bin, ...args].map(q).join(' ')}"`], opts: { windowsVerbatimArguments: true } }; }
+  return { cmd: bin, argv: args, opts: {} };
+}
+// True when this file was started directly, also through a symlink, a junction or another drive-letter case.
+export function isMainFile(url) { if (!process.argv[1]) return false; const n = (p) => { let r = p; try { r = fs.realpathSync(p); } catch { /* keep */ } return process.platform === 'win32' ? r.toLowerCase() : r; }; return n(path.resolve(process.argv[1])) === n(fileURLToPath(url)); }
+
 export function runCli(args, { env = process.env, timeoutMs } = {}) {
   const bin = resolveBin(env);
   if (!bin) return { kind: 'spawn', error: 'easyeda-pro executable not found. Install the EasyEDA Pro desktop client (https://easyeda.com/page/download) or set EASYEDA_PRO_BIN. Do not install it automatically: ask the user.' };
-  const isScript = /\.(m?js|cjs)$/i.test(bin);
-  const cmd = isScript ? process.execPath : bin;
-  const argv = isScript ? [bin, ...args] : args;
+  const { cmd, argv, opts } = commandFor(bin, args);
   const r = spawnSync(cmd, argv, {
-    encoding: 'utf8', windowsHide: true, maxBuffer: 512 * 1024 * 1024,
+    ...opts, encoding: 'utf8', windowsHide: true, maxBuffer: 512 * 1024 * 1024,
     timeout: timeoutMs ? timeoutMs + 30000 : undefined, env,
   });
   if (r.error) return { kind: 'spawn', error: `${r.error.code || ''} ${r.error.message}`.trim(), stdout: r.stdout, stderr: r.stderr };
@@ -210,6 +217,9 @@ const HELP = `easyeda-cli wrapper (node eda.mjs <command>)
                                  Invoke prelude + snippet in the session; checks ok AND value
   doc api|format|external ...    Pass-through to \`easyeda-pro doc ...\` (checks ok)
   validate --file F [--lenient]  \`format validate\`, checks value.ok/problems
+  tool <name> [--args JSON | --args-file F]
+                                 High-level board tools, same as the MCP server: board_brief, explain_drc, find_blockers,
+                                 propose_route, preview_proposal, apply_proposal, undo_proposal, save_and_verify, clean_teardrops
   raw [opts] -- <args...>        Any other easyeda-pro command, ok-checked (wrapper options go before --)
   view <text|ascii|svg|png> [--from F | --latest] [--view place|top|bottom|all|ratlines|drc] [--net N]
        [--region x0,y0,x1,y1] [--px 700] [--ascii] [--out FILE]
@@ -299,6 +309,7 @@ export function main(argv) {
       if (timeout) a.push('--timeout', String(timeout));
       return handleCli(runCli(a, { timeoutMs: timeout || 60000 }), opt, step, { invoke: true, extra: { snippet: path.basename(file), args } });
     }
+    case 'tool': return toolCmd(pos[1], opt);
     case 'doc': {
       const rest = argv.slice(argv.indexOf('doc'));
       const res = runCli(rest.filter((x) => !['--pretty'].includes(x) && !x.startsWith('--print') && !x.startsWith('--workdir')));
@@ -322,5 +333,14 @@ export function main(argv) {
   }
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (isMain) process.exitCode = main(process.argv.slice(2));
+// Loaded on demand: lib/bridge.mjs imports this file.
+async function toolCmd(name, opt) {
+  const { TOOLS, callTool } = await import('./lib/tools.mjs'); const { makeContext } = await import('./lib/bridge.mjs');
+  if (!name || !TOOLS[name]) { process.stderr.write(`tool needs a name: ${Object.keys(TOOLS).join(', ')}\n`); return 4; }
+  let args; try { args = loadArgs(opt); } catch (e) { process.stderr.write(`bad --args JSON: ${e.message}\n`); return 4; }
+  const r = await callTool(makeContext({ workdir: workdirOf(opt), session: sessionOf(opt) || undefined }), name, args); delete r.image;
+  return finish(opt, 'tool-' + name, r, r.ok === false ? 2 : 0);
+}
+
+const isMain = isMainFile(import.meta.url);
+if (isMain) Promise.resolve(main(process.argv.slice(2))).then((c) => { process.exitCode = c; });

@@ -175,3 +175,24 @@ Round or rectangular keep-outs around the pads made it worse.
 3. Join the two VBUS vias on the bottom layer, 16 mil.
 4. Tie each GND pad A1B12 and B1A12 with a 10 mil track to the nearest shell THT pad (J1.4 / J1.1); otherwise the pour cuts them off.
 5. `pcb-route` with `existing:"keep"`, `engine:{fan:{apron:0}}`, `skipNets:["GND"]` as above.
+
+## Editing existing boards (verified live on 4.1.128, 4-layer board, 2026-12-23)
+
+- **Splits are not saved.** A new track that ends on another track splits that track on screen. After save, close and reopen the old track
+  is whole again, or missing if one half was edited. Draw both halves yourself. `propose_route` does; `save_and_verify` finds the rest.
+- **Timed-out invokes keep running** and every `pcb_*` call acts on the active document. A test script that had timed out deleted a net on another
+  board after the tab was switched. Check the active document before every write step; `globalThis` survives between invokes, so long
+  jobs can be started in one call and polled in the next.
+- **Stale results right after edits.** Six "No Connection" errors and three ratlines with equal ends disappeared after `startCalculatingRatline()`.
+- **Undo.** `undoLastCommandGroup()` restored a created track, a deleted track and a moved part when called right after the commit. After a pour rebuild
+  and DRC it returned true and changed nothing. `undo_proposal` therefore draws the old copper again and compares the board hash.
+- **Teardrops** of deleted tracks sometimes stay behind (13 in one case, none in another) and cause DRC errors. No getter lists them. They are `TEARDROP`
+  records in `sys_FileManager.getDocumentSource()`; `setDocumentSource()` without them worked. On load the editor merges straight track pairs.
+- **Footprint copper** (solder jumpers) is not in the pads. `pcb_Primitive.findPrimitives({types:["Fill"]})` returns `layerId`, `net`, `bbox`, `componentId`.
+  `bbox` filters are `{left, right, top, bottom}` in mil.
+- `checkDetailed` distances are in 10 mil units. Pad positions are rounded to 0.1 mil.
+- **ULTRA_FAST and rules.** Without `engineConfig.rules` it reads clearances from the board but takes the smallest legal via (log line `auto-cal ... via 18/11.811` on
+  a board with default 24/12). `pcb-route` now sends the rules. With `existing:"keep"` it was still at 20 % after two minutes when asked to complete one net on a
+  dense board: use `propose_route` for that.
+- **External routers.** `pcb_ManufactureData.getDsnFile()` exports all copper but one clearance for everything. `pcb_Document.importAutoRouteSesFile(file)` adds the session's tracks and
+  vias to the existing copper (0.03 mil offset). Not tried with a real router.
