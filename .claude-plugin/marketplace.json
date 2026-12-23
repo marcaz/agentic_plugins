@@ -29,7 +29,7 @@
       "name": "easyeda-cli",
       "source": "./easyeda-cli",
       "description": "Design PCBs in EasyEDA Pro through its built-in CLI (easyeda-pro): create the project, draw a modular schematic, lay out and route the PCB, pass DRC, export manufacturing files with a report, and prepare the JLCPCB order URL. Checks ok/value on every call and keeps an evidence trail.",
-      "version": "0.1.0"
+      "version": "0.2.0"
     },
     {
       "name": "bomprice",
